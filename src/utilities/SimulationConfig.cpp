@@ -162,6 +162,17 @@ void SimulationConfig::readFluidProperties(const YAML::Node& root)
     rho = required<double>(node, "rho");
     mu  = required<double>(node, "mu");
 
+    gasConstant = getOrDefault<double>(node, "gas_constant", 287.05);
+    heatCapacityRatio = getOrDefault<double>(node, "gamma", 1.4);
+    prandtl = getOrDefault<double>(node, "prandtl", 0.72);
+    thermalConductivity = getOrDefault<double>(node, "thermal_conductivity", 0.0);
+    requireFinite(gasConstant, "gas_constant");
+    requireFinite(heatCapacityRatio, "gamma");
+    requireFinite(prandtl, "prandtl");
+    requireFinite(thermalConductivity, "thermal_conductivity");
+    if(gasConstant <= 0.0 || heatCapacityRatio <= 1.0 || prandtl <= 0.0 || thermalConductivity < 0.0)
+        throw std::runtime_error("Invalid compressible gas/thermal properties");
+
     requireFinite(rho, "rho");
     requireFinite(mu, "mu");
 
@@ -306,7 +317,7 @@ void SimulationConfig::readBoundaryConditions(const YAML::Node& root)
 
             boundaryConditions.emplace_back(std::move(bc));
 
-            continue;
+            // A wall may also prescribe temperature.
         }
 
         // fixed BC (for solid mechanics)
@@ -383,6 +394,92 @@ void SimulationConfig::readBoundaryConditions(const YAML::Node& root)
             boundaryConditions.emplace_back(std::move(bc));
         }
 
+
+        if(boundary["T"])
+        {
+            const YAML::Node bcNode = boundary["T"];
+            BoundaryCondition bc;
+            bc.patch_label = label;
+            bc.dof_name = "T";
+            bc.expression = required<std::string>(bcNode, "value");
+            myMathFunction expressionCheck(bc.expression);
+            bc.timeFunction = timeFunctionIndex(bcNode);
+            boundaryConditions.emplace_back(std::move(bc));
+        }
+
+        if(boundary["q1"])
+        {
+            const YAML::Node bcNode = boundary["q1"];
+
+            BoundaryCondition bc;
+
+            bc.patch_label        = label;
+            bc.dof_name     = "q1";
+            bc.expression   = required<std::string>(bcNode, "value");
+            myMathFunction expressionCheck(bc.expression);
+            bc.timeFunction = timeFunctionIndex(bcNode);
+
+            boundaryConditions.emplace_back(std::move(bc));
+        }
+        if(boundary["q2"])
+        {
+            const YAML::Node bcNode = boundary["q2"];
+
+            BoundaryCondition bc;
+
+            bc.patch_label        = label;
+            bc.dof_name     = "q2";
+            bc.expression   = required<std::string>(bcNode, "value");
+            myMathFunction expressionCheck(bc.expression);
+            bc.timeFunction = timeFunctionIndex(bcNode);
+
+            boundaryConditions.emplace_back(std::move(bc));
+        }
+        if(boundary["q3"])
+        {
+            const YAML::Node bcNode = boundary["q3"];
+
+            BoundaryCondition bc;
+
+            bc.patch_label        = label;
+            bc.dof_name     = "q3";
+            bc.expression   = required<std::string>(bcNode, "value");
+            myMathFunction expressionCheck(bc.expression);
+            bc.timeFunction = timeFunctionIndex(bcNode);
+
+            boundaryConditions.emplace_back(std::move(bc));
+        }
+        if(boundary["q4"])
+        {
+            const YAML::Node bcNode = boundary["q4"];
+
+            BoundaryCondition bc;
+
+            bc.patch_label        = label;
+            bc.dof_name     = "q4";
+            bc.expression   = required<std::string>(bcNode, "value");
+            myMathFunction expressionCheck(bc.expression);
+            bc.timeFunction = timeFunctionIndex(bcNode);
+
+            boundaryConditions.emplace_back(std::move(bc));
+        }
+        if(boundary["q5"])
+        {
+            const YAML::Node bcNode = boundary["q5"];
+
+            BoundaryCondition bc;
+
+            bc.patch_label        = label;
+            bc.dof_name     = "q5";
+            bc.expression   = required<std::string>(bcNode, "value");
+            myMathFunction expressionCheck(bc.expression);
+            bc.timeFunction = timeFunctionIndex(bcNode);
+
+            boundaryConditions.emplace_back(std::move(bc));
+        }
+
+
+
     }
 
     return;
@@ -456,6 +553,8 @@ void SimulationConfig::readSolver(const YAML::Node& root)
     {
         solverparams.solver_type = node["solver_type"].as<std::string>();
     }
+
+    solverparams.newtonLineSearch = getOrDefault<bool>(node, "newton_line_search", true);
 
     solverparams.schemeType = 0;
     if(node["scheme_type"])
@@ -562,6 +661,10 @@ void SimulationConfig::readSolver(const YAML::Node& root)
         throw std::runtime_error("Solver tolerances must be positive");
     if (solverparams.spectralRadius < 0 || solverparams.spectralRadius > 1)
         throw std::runtime_error("spectral_radius must be between 0 and 1");
+
+    // update time functions
+    for(auto& tmf : timeFunctions)
+      tmf->update();
 
     return;
 }

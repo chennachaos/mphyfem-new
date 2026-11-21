@@ -53,6 +53,7 @@ struct InitialCondition
 struct SolverParameters
 {
     int schemeType = 0;
+    bool newtonLineSearch = true; // 2D primitive-variable Newton backtracking
 
     std::string solver_type;
 
@@ -98,6 +99,13 @@ public:
     // Fluid
     double rho = 0.0;
     double mu  = 0.0;
+
+    // Calorically perfect gas, constant transport properties.
+    double gasConstant = 287.05;
+    double heatCapacityRatio = 1.4;
+    double prandtl = 0.72;
+    double thermalConductivity = 0.0; // zero: derive mu*cp/Pr
+
 
 
     // Stabilisation parameters

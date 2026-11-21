@@ -18,6 +18,8 @@ void MyTime::set(double dt_, double dtMin_, double dtMax_)
     dtPrev2 = dt;
     dtPrev  = dt;
 
+    cur  = 0.0;
+
     return;
 }
 

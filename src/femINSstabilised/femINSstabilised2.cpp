@@ -80,6 +80,7 @@ int  femINSstabilised::solveFullyImplicit()
     VecScatterCreateToAll(solverPetsc->solnVec, &ctx, &vecseq);
 
 
+    //timeUpdate();
     setInitialConditions();
     saveSolution();
     postProcess();
