@@ -91,8 +91,8 @@ void SimulationConfig::read(const std::string& filename, const std::string& PROB
 
     readFiles(root);
 
-    if(PROBLEM_TYPE == "NavierStokes_Stabilised" || PROBLEM_TYPE == "NavierStokes_Mixed")
-      readFluidProperties(root);
+    if(PROBLEM_TYPE == "NavierStokes_Stabilised" || PROBLEM_TYPE == "NavierStokes_Mixed" || PROBLEM_TYPE == "CompressibleFlows")
+      readFluidProperties(root, PROBLEM_TYPE == "CompressibleFlows");
 
     readStabilisationParameters(root);
 
@@ -150,7 +150,7 @@ void SimulationConfig::readFiles(const YAML::Node& root)
 
 
 
-void SimulationConfig::readFluidProperties(const YAML::Node& root)
+void SimulationConfig::readFluidProperties(const YAML::Node& root, bool allowInviscid)
 {
     const YAML::Node node = root["fluid_properties"];
 
@@ -181,9 +181,9 @@ void SimulationConfig::readFluidProperties(const YAML::Node& root)
         throw std::runtime_error("rho must be positive");
     }
 
-    if (mu <= 0.0)
+    if (mu < 0.0 || (!allowInviscid && mu == 0.0))
     {
-        throw std::runtime_error("mu must be positive");
+        throw std::runtime_error(allowInviscid ? "mu must be nonnegative" : "mu must be positive");
     }
 
     return;
@@ -195,6 +195,7 @@ void SimulationConfig::readStabilisationParameters(const YAML::Node& root)
     const YAML::Node node = root["stabilisation_parameters"];
 
     stabilisation.tauSUPG = 1.0;
+    stabilisation.tauDC = 1.0;
     stabilisation.tauPSPG = 1.0;
     stabilisation.tauLSIC = 0.0;
     
@@ -216,10 +217,12 @@ void SimulationConfig::readStabilisationParameters(const YAML::Node& root)
         stabilisation.tauLSIC = node["tau_LSIC"].as<double>();
     }
 
+    stabilisation.tauDC = getOrDefault<double>(node, "tau_DC", 1.0);
+    requireFinite(stabilisation.tauDC, "tau_DC");
     requireFinite(stabilisation.tauSUPG, "tau_SUPG");
     requireFinite(stabilisation.tauPSPG, "tau_PSPG");
     requireFinite(stabilisation.tauLSIC, "tau_LSIC");
-    if (stabilisation.tauSUPG < 0 || stabilisation.tauPSPG < 0 || stabilisation.tauLSIC < 0)
+    if (stabilisation.tauSUPG < 0 || stabilisation.tauPSPG < 0 || stabilisation.tauLSIC < 0 || stabilisation.tauDC < 0)
         throw std::runtime_error("Stabilisation parameters must be nonnegative");
     return;
 }

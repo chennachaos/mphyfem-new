@@ -80,6 +80,7 @@ struct SolverParameters
 struct StabilisationParameters
 {
     double tauSUPG = 0.0;
+    double tauDC = 1.0; // Dimensionless residual-based discontinuity-capturing strength
     double tauPSPG = 0.0;
     double tauLSIC = 0.0;
 };
@@ -159,7 +160,7 @@ private:
 
     void readFiles(const YAML::Node& root);
 
-    void readFluidProperties(const YAML::Node& root);
+    void readFluidProperties(const YAML::Node& root, bool allowInviscid = false);
 
     void readStabilisationParameters(const YAML::Node& root);
 
