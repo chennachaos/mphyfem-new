@@ -195,7 +195,7 @@ void SimulationConfig::readStabilisationParameters(const YAML::Node& root)
     const YAML::Node node = root["stabilisation_parameters"];
 
     stabilisation.tauSUPG = 1.0;
-    stabilisation.tauDC = 1.0;
+    stabilisation.tauDC   = 1.0;
     stabilisation.tauPSPG = 1.0;
     stabilisation.tauLSIC = 0.0;
     

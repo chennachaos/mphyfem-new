@@ -7,13 +7,13 @@
 #include <string>
 #include <memory>
 #include "SolverPetsc.h"
-#include "BoundaryPatch.h"
+#include "ElementBase.h"
 #include "util.h"
 #include "myMathFunction.h"
 #include "myMesh.h"
 #include "headersVTK.h"
 #include "SimulationConfig.h"
-#include "TimeIntegrationSchemeData.h"
+#include "SolutionDataSolid.h"
 #include <Eigen/SuperLUSupport>
 
 
@@ -39,17 +39,6 @@ struct NodalForces
 
 
 
-struct ElementTypeData
-{
-    int                  id = -1;
-    int                  elemTypeNameNum = -1;
-    std::string          behaviour2D = "";
-    std::string          elemTypeName;
-    double               thickness = 1.0;
-    std::vector<double>  elemData;
-
-};
-
 
 
 class femStructures
@@ -67,7 +56,9 @@ class femStructures
 
         std::unordered_map<std::string, BoundaryPatch*> patchesByLabel;
 
-        TimeIntegrationSchemeData  tisdata;
+        std::vector<std::unique_ptr<ElementBase>> elems;
+
+        std::unordered_map<std::string, int>  DofLayout;
 
         PetscErrorCode  errpetsc;
         enum  SOLVER_TYPE_SOLIDS_ENUM  SOLVER_TYPE;
@@ -79,11 +70,7 @@ class femStructures
         double    computerTimeAssembly, computerTimeSolver, computerTimePostprocess, computerTimePattern, computerTimeTimeLoop;
         double    rhsNorm, rhsNormPrev, timerVal;
 
-        VectorXd  disp, dispPrev, dispPrev2, dispPrev3, dispCur, dispInit, dispApplied, dispIncr;
-        VectorXd  dispDot, dispDotPrev, dispDotCur, dispDotInit;
-        VectorXd  velo, veloPrev, veloPrev2, veloCur, veloInit;
-        VectorXd  acce, accePrev, accePrev2, acceCur, acceInit;
-        VectorXd  Fglobal, forceVectorExternal;
+        VectorXd  Fglobal, forceVectorExternal, ForceVecFluid;
 
         ofstream  fout_convdata;
 
@@ -94,9 +81,12 @@ class femStructures
         vector<double>           outputTimes;
         vector<string>           outputFiles;
 
-        //vector<MaterialBase>    MatlDataList;
-        vector<ElementTypeData>   ElementTypeDataList;
-        std::unordered_map<int, ElementTypeData> elementTypeMap;
+        SolutionDataSolid  SolnData;
+
+        vector<MaterialBase*>      MatlDataList;
+        vector<ElementTypeData*>   ElementTypeDataList;
+
+        std::unordered_map<int, ElementTypeData*> elementTypeMap;
         vector<NodalForces>       nodalForceGroups;
 
         //unique_ptr<SolverPetsc>  solverPetsc;
@@ -120,6 +110,8 @@ class femStructures
         int  readConfiguration(string& fname);
 
         int  readInputGMSH(string& fname);
+
+        int  readDomains(const YAML::Node& root);
 
         int  readElementProps(const YAML::Node& root);
 

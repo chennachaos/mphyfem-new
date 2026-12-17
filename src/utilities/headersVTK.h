@@ -62,6 +62,8 @@
 #include "vtkClipDataSet.h"
 #include "vtkTableBasedClipDataSet.h"
 
+#include "vtkXMLPUnstructuredGridWriter.h"
+
 
 
 

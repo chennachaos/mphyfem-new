@@ -213,6 +213,10 @@ int  femCompressibleFlows::solveFullyImplicit()
                 for(ii=0; ii<ntotdofs_global; ++ii)
                     correction[ii] = arrayTempSoln[ii];
                 VecRestoreArray(vecseq, &arrayTempSoln);
+
+                soln += correction;
+
+                /*
                 if(!correction.allFinite())
                     throw runtime_error("Nonfinite Newton correction in compressible flow solver");
                 if(ndim != 2 || !config.solverparams.newtonLineSearch)
@@ -273,6 +277,7 @@ int  femCompressibleFlows::solveFullyImplicit()
                     PetscPrintf(MPI_COMM_WORLD," Newton line search failed; retrying time step.\n");
                     break;
                 }
+                */
 
             }
         } //Iteration Loop
@@ -310,15 +315,16 @@ int  femCompressibleFlows::solveFullyImplicit()
             iterPrevStep = iter;
 
             const double acceptedDt = myTime.dt;
+
             myTime.stck();
-            if(ndim == 2 && config.solverparams.newtonLineSearch)
-            {
-                // Retain a successful reduced step; the growth policy below
-                // can remain disabled without restoring a previously failed dt.
-                myTime.dt = acceptedDt;
-                myTime.stack.assign(1,acceptedDt);
-            }
+
             /*
+            if(myTime.cur > 0.1)
+            {
+              cout << "\n\n Time step size = " << myTime.dt << '\t' << myTime.dtMin << '\t' << myTime.dtMax << endl;
+              myTime.dt = std::min(myTime.dtMax, acceptedDt*2.0);
+            }
+
             if(ndim == 2 && tisdata.scheme_type == "BDF1")
             {
                 // Grow cautiously after easy solves; retain the reduced step
@@ -360,8 +366,9 @@ int femCompressibleFlows::calcStiffnessAndResidual(int iter)
 
     if(Mesh->getDimension() == 2)
     {
-        return calcStiffnessAndResidual2D_Viscous(iter);
-        //return calcStiffnessAndResidual2D_Inviscid(iter);
+        //return calcStiffnessAndResidual2D_Viscous_Codex(iter);
+        return calcStiffnessAndResidual2D_Viscous_Exact(iter);
+        //return calcStiffnessAndResidual2D_Viscous_AutoDiff(iter);
     }
     else
         return calcStiffnessAndResidual3D(iter);
@@ -418,39 +425,35 @@ int femCompressibleFlows::calcStiffnessAndResidual(int iter)
 
 
 
-// Original conservative-variable Euler implementation (retained for reference).
-int femCompressibleFlows::calcStiffnessAndResidual2D_Inviscid(int iter)
+int femCompressibleFlows::calcStiffnessAndResidual2D_Viscous_Exact(int iter)
 {
     int  aa, ee, ii, jj, nn, row, col, ind, size1, size2, npElem;
     int  gp, nGP, TI, TIp1, TIp2, TIp3, TJ, TJp1, TJp2, TJp3;
     ElementShape  elShape;
 
     double  dvol, b1, b2, b3, b4, b5, b6, b7, b8, xx, yy, Jac;
-    double  tau[3], CI=4.0;
+    double  CI=4.0, Pres, ux, uy, Temp;
     double  fact, fact1, fact2, elemVol, charlen, param[2];
     double  xNode[50], yNode[50];
-    double  q1, q2, q3, q4, tau1, tau2, tau3, tau_SUPG, tau_DC, veloMagn, acous_speed, pres;
+    double  tau1, tau2, tau3, tau_SUPG, tau_DC, veloMagn, acous_speed;
 
-    VectorXd  vel(2), velPrev(2), velPrev2(2), velExtr(2), velDot(2), velStar(2), velTemp(3);
-    VectorXd  res(3), res2(2), dp(2), Du(2), bforce(2), gradTvel(2), rStab(3);
+    VectorXd  bforce(2);
 
-    VectorXd  U(ndof);
-    VectorXd  Un(ndof);
-    VectorXd  Udot(ndof);
-    VectorXd  dUdx(ndof);
-    VectorXd  dUdy(ndof);
-    VectorXd  dUndx(ndof);
-    VectorXd  dUndy(ndof);
+    VectorXd  Y(ndof);
+    VectorXd  Yn(ndof);
+    VectorXd  Ydot(ndof);
+    VectorXd  dYdx(ndof);
+    VectorXd  dYdy(ndof);
+    VectorXd  dYndx(ndof);
+    VectorXd  dYndy(ndof);
 
-
-    MatrixXdRM  Dj(2,3), grad(2,2), gradN(2,2), stress(2,2), gradPrev(2,2), gradStar(2,2);
-    Dj.setZero();
-
-    MatrixXdRM  A0(4,4), A1n(4,4), A1(4,4), A2n(4,4), A2(4,4);
+    MatrixXdRM  A0(4,4), A0n(4,4), A0n_Inv(4,4), A1n(4,4), A1(4,4), A2n(4,4), A2(4,4);
     MatrixXdRM  I4(4,4);  I4.setZero();  I4(0,0)=1.0;  I4(1,1)=1.0;  I4(2,2)=1.0;  I4(3,3)=1.0;
+    MatrixXdRM  K_Conv(4,4), K_Diff(4,4), K_DC, W_SUPG;
 
     double  rho = config.rho;
     double  mu  = config.mu;
+    double  lambda = -2.0*mu/3.0;
     //double  R = 0.714286;
 
     double  gamma = 1.4;
@@ -471,6 +474,8 @@ int femCompressibleFlows::calcStiffnessAndResidual2D_Inviscid(int iter)
     vector<VectorXd>  Nv, dNvdx, dNvdy;
     VectorXd  N, dNdx, dNdy;
 
+    VectorXd  FconvX(4), FconvY(4), FviscX(4), FviscY(4), FpX(4), FpY(4), FtotalX(4), FtotalY(4);
+    MatrixXdRM  grad_velo(2,2);
 
     // loop over elements and compute matrix and residual
     PetscPrintf(MPI_COMM_WORLD, "\n Element loop \n\n");
@@ -567,11 +572,531 @@ int femCompressibleFlows::calcStiffnessAndResidual2D_Inviscid(int iter)
             dvol = gwts[gp]*Jac;
 
             // compute solution and its derivative at the GP
-            U.setZero();
+            Y.setZero();
+            Yn.setZero();
+            Ydot.setZero();
+            dYdx.setZero();
+            dYdy.setZero();
+            dYndx.setZero();
+            dYndy.setZero();
+            xx = 0.0; yy = 0.0;
+
+            for(ii=0; ii<npElem; ii++)
+            {
+                xx += xNode[ii]*N[ii];
+                yy += yNode[ii]*N[ii];
+
+                nn = nodeNums[ii];
+                TI   = nn*ndof;
+                TIp1 = TI+1;
+                TIp2 = TI+2;
+                TIp3 = TI+3;
+
+                b1 = solnCur[TI];
+                b2 = solnCur[TIp1];
+                b3 = solnCur[TIp2];
+                b4 = solnCur[TIp3];
+
+                Y[0]  += N[ii]*b1;
+                Y[1]  += N[ii]*b2;
+                Y[2]  += N[ii]*b3;
+                Y[3]  += N[ii]*b4;
+
+                dYdx[0] += dNdx[ii]*b1;
+                dYdx[1] += dNdx[ii]*b2;
+                dYdx[2] += dNdx[ii]*b3;
+                dYdx[3] += dNdx[ii]*b4;
+
+                dYdy[0] += dNdy[ii]*b1;
+                dYdy[1] += dNdy[ii]*b2;
+                dYdy[2] += dNdy[ii]*b3;
+                dYdy[3] += dNdy[ii]*b4;
+
+                Ydot[0] += N[ii]*solnDotCur[TI];
+                Ydot[1] += N[ii]*solnDotCur[TIp1];
+                Ydot[2] += N[ii]*solnDotCur[TIp2];
+                Ydot[3] += N[ii]*solnDotCur[TIp3];
+
+                b1 = solnPrev[TI];
+                b2 = solnPrev[TIp1];
+                b3 = solnPrev[TIp2];
+                b4 = solnPrev[TIp3];
+
+                Yn[0] += N[ii]*b1;
+                Yn[1] += N[ii]*b2;
+                Yn[2] += N[ii]*b3;
+                Yn[3] += N[ii]*b4;
+
+                dYndx[0] += dNdx[ii]*b1;
+                dYndx[1] += dNdx[ii]*b2;
+                dYndx[2] += dNdx[ii]*b3;
+                dYndx[3] += dNdx[ii]*b4;
+
+                dYndy[0] += dNdy[ii]*b1;
+                dYndy[1] += dNdy[ii]*b2;
+                dYndy[2] += dNdy[ii]*b3;
+                dYndy[3] += dNdy[ii]*b4;
+            }
+
+            Pres = Y[0];    ux = Y[1];    uy = Y[2];    Temp = Y[3];
+
+            if( (Pres <= 0.0) || (Temp <= 0.0) )
+            {
+              cout << " Pres = " << Pres << endl;
+              cout << " Temp = " << Temp << endl;
+              cout << " Negative pressure or temperature in 'femCompressibleFlows::calcStiffnessAndResidual2D' for element " << ee << endl;
+              exit(1);
+            }
+
+            double  rho = Pres/(config.gasConstant*Temp);
+            //double  e = cv*Temp + 0.5*(ux*ux + uy*uy);
+            double  e = cv*Temp ;
+            double  rDp = rho/Pres;
+            double  rDT = rho/Temp;
+
+            A0.setZero();
+            A0(0,0) = rDp;                     A0(0,3) = -rDT;
+            A0(1,0) = rDp*ux;  A0(1,1) = rho;  A0(1,3) = -rDT*ux;
+            A0(2,0) = rDp*uy;  A0(2,2) = rho;  A0(2,3) = -rDT*uy;
+            A0(3,0) = rDp*e;
+
+            A1.setZero();
+            A1(0,0) = rDp*ux;         A1(0,1) = rho;          A1(0,2) = 0.0;         A1(0,3) = -rDT*ux;
+            A1(1,0) = rDp*ux*ux;      A1(1,1) = 2.0*rho*ux;   A1(1,2) = 0.0;         A1(1,3) = -rDT*ux*ux;
+            A1(2,0) = rDp*ux*uy;      A1(2,1) = rho*uy;       A1(2,2) = rho*ux;      A1(2,3) = -rDT*ux*uy;
+            A1(3,0) = rDp*ux*e;       A1(3,1) = rho*e;        A1(3,2) = 0.0;         A1(3,3) = 0.0;
+
+            A2.setZero();
+            A2(0,0) = rDp*uy;         A2(0,1) = 0.0;          A2(0,2) = rho;         A2(0,3) = -rDT*uy;
+            A2(1,0) = rDp*uy*ux;      A2(1,1) = rho*uy;       A2(1,2) = rho*ux;      A2(1,3) = -rDT*uy*ux;
+            A2(2,0) = rDp*uy*uy;      A2(2,1) = 0.0;          A2(2,2) = 2.0*rho*uy;  A2(2,3) = -rDT*uy*uy;
+            A2(3,0) = rDp*uy*e;       A2(3,1) = 0.0;          A2(3,2) = rho*e;       A2(3,3) = 0.0;
+
+
+            const double  pres_n = Yn[0];
+            const double  ux_n   = Yn[1];
+            const double  uy_n   = Yn[2];
+            const double  Temp_n = Yn[3];
+
+            const double  rho_n = pres_n/(config.gasConstant*Temp_n);
+            const double  e_n   = cv*Temp_n + 0.5*(ux_n*ux_n + uy_n*uy_n);
+            const double  rDp_n = rho_n/pres_n;
+            const double  rDT_n = rho_n/Temp_n;
+
+            A0n.setZero();
+            A0n(0,0) = rDp_n;                          A0n(0,3) = -rDT_n;
+            A0n(1,0) = rDp_n*ux_n;  A0n(1,1) = rho_n;  A0n(1,3) = -rDT_n*ux_n;
+            A0n(2,0) = rDp_n*uy_n;  A0n(2,2) = rho_n;  A0n(2,3) = -rDT_n*uy_n;
+            A0n(3,0) = rDp_n*e_n;
+
+            A1n.setZero();
+            A1n(0,0) = rDp_n*ux_n;           A1n(0,1) = rho_n;            A1n(0,2) = 0.0;         A1n(0,3) = -rDT_n*ux_n;
+            A1n(1,0) = rDp_n*ux_n*ux_n;      A1n(1,1) = 2.0*rho_n*ux_n;   A1n(1,2) = 0.0;         A1n(1,3) = -rDT_n*ux_n*ux_n;
+            A1n(2,0) = rDp_n*ux_n*uy_n;      A1n(2,1) = rho_n*uy_n;       A1n(2,2) = rho_n*ux_n;  A1n(2,3) = -rDT_n*ux_n*uy_n;
+            A1n(3,0) = rDp_n*ux_n*e_n;       A1n(3,1) = rho_n*e_n;        A1n(3,2) = 0.0;         A1n(3,3) = 0.0;
+
+            A2n.setZero();
+            A2n(0,0) = rDp_n*uy_n;           A2n(0,1) = 0.0;          A2n(0,2) = rho_n;           A2n(0,3) = -rDT_n*uy_n;
+            A2n(1,0) = rDp_n*uy_n*ux_n;      A2n(1,1) = rho_n*uy_n;   A2n(1,2) = rho_n*ux_n;      A2n(1,3) = -rDT_n*uy_n*ux_n;
+            A2n(2,0) = rDp_n*uy_n*uy_n;      A2n(2,1) = 0.0;          A2n(2,2) = 2.0*rho_n*uy_n;  A2n(2,3) = -rDT_n*uy_n*uy_n;
+            A2n(3,0) = rDp_n*uy_n*e_n;       A2n(3,1) = 0.0;          A2n(3,2) = rho_n*e_n;       A2n(3,3) = 0.0;
+
+
+            //printMatrix(A1);
+            //printMatrix(A2);
+
+            acous_speed = sqrt(gamma*config.gasConstant*Temp_n);
+
+            veloMagn = sqrt(ux_n*ux_n + uy_n*uy_n);
+
+            // A gradient-based length resolves stretched elements conservatively.
+            const double h = 2.0/sqrt(dNdx.squaredNorm()+dNdy.squaredNorm());
+            const double diffusivity = std::max(4.0*mu/(3.0*rho_n),config.thermalConductivity/(rho_n*cp));
+
+            const double invTauSpace = 2.0*(veloMagn+acous_speed)/h;
+            const double invTauDiff  = 4.0*diffusivity/(h*h);
+            const double invTauTime  = tisdata.scheme_type == "STEADY" ? 0.0 : 2.0/myTime.dt;
+
+            tau_SUPG = config.stabilisation.tauSUPG/hypot(invTauTime,invTauSpace,invTauDiff);
+
+
+            if( 2 < 1)
+            {
+            cout << " charlen = " << charlen << endl;
+            cout << " veloMagn = " << veloMagn << endl;
+            cout << " acous_speed = " << acous_speed << endl;
+            cout << " tau1 = " << tau1 << endl;
+            cout << " tau2 = " << tau2 << endl;
+            cout << " tau_SUPG = " << tau_SUPG << endl;
+            }
+
+            tau_DC = 0.0*tau_SUPG;
+            //tau_DC = config.stabilisation.tauDC * charlen * (veloMagn + acous_speed);
+
+
+            bforce.setZero();
+            if(config.bodyForce.timeFunction != -1)
+            {
+              double factor = config.timeFunctions[config.bodyForce.timeFunction]->getValue();
+              bforce[0] = config.bodyForce.fx.getValue(xx, yy, 0.0, myTime.cur) * factor;
+              bforce[1] = config.bodyForce.fy.getValue(xx, yy, 0.0, myTime.cur) * factor;
+            }
+
+
+            // Convective flux
+            FconvX[0] = rho*ux;        FconvY[0] = rho*uy;
+            FconvX[1] = rho*ux*ux;     FconvY[1] = rho*ux*uy;
+            FconvX[2] = rho*uy*ux;     FconvY[2] = rho*uy*uy;
+            FconvX[3] = rho*e*ux;      FconvY[3] = rho*e*uy;
+
+            // Viscous flux
+            grad_velo(0,0) = dYdx[1];    grad_velo(0,1) = dYdy[1];
+            grad_velo(1,0) = dYdx[2];    grad_velo(1,1) = dYdy[2];
+
+            FviscX[0] = 0.0;
+            FviscX[1] = (2.0*mu+lambda)*grad_velo(0,0) + lambda*grad_velo(1,1);
+            FviscX[2] = mu*(grad_velo(1,0)+grad_velo(0,1));
+            FviscX[3] = config.thermalConductivity*dYdx[3];
+
+            FviscY[0] = 0.0;
+            FviscY[1] = mu*(grad_velo(0,1)+grad_velo(1,0));
+            FviscY[2] = (2.0*mu+lambda)*grad_velo(1,1) + lambda*grad_velo(0,0);
+            FviscY[3] = config.thermalConductivity*dYdy[3];
+
+            // Pressure flux
+            FpX[0] = 0.0;    FpY[0] = 0.0;
+            FpX[1] = Pres;   FpY[1] = 0.0;
+            FpX[2] = 0.0;    FpY[2] = Pres;
+            FpX[3] = 0.0;    FpY[3] = 0.0;
+
+            // Total flux
+            //FtotalX = FconvX + FpX - FviscX;
+            //FtotalY = FconvY + FpY - FviscY;
+            FtotalX = FviscX - FpX;
+            FtotalY = FviscY - FpY;
+
+            A0n_Inv = A0n.inverse();
+
+
+            for(ii=0;ii<npElem;ii++)
+            {
+                TI   = ndof*ii;
+                TIp1 = TI+1;
+                TIp2 = TI+2;
+                TIp3 = TI+3;
+
+                b1 = dNdx[ii]*dvol;
+                b2 = dNdy[ii]*dvol;
+                b4 = N[ii]*dvol;
+
+                // Galerkin terms
+                /////////////////////////////
+                // Acceleration term + Convection term
+                Flocal.segment(TI, 4) -= b4 * ( A0*Ydot + A1*dYdx+A2*dYdy );
+                // Diffusion term
+                // flux term
+                Flocal.segment(TI, 4) += (b1*FtotalX+b2*FtotalY);
+
+                // SUPG terms
+                ///////////////////////////////
+                W_SUPG = tau_SUPG * (A1n*b1+A2n*b2) * A0n_Inv;
+
+                Flocal.segment(TI, 4) -= W_SUPG * ( A0*Ydot + A1*dYdx+A2*dYdy );
+
+                // Discontinuity capturing term
+                Flocal.segment(TI, 4) -= tau_DC * A0 * (b1*dYdx+b2*dYdy);
+
+                for(jj=0;jj<npElem;jj++)
+                {
+                    TJ   = ndof*jj;
+                    TJp1 = TJ+1;
+                    TJp2 = TJ+2;
+                    TJp3 = TJ+3;
+
+                    // Galerkin terms
+                    K_Conv = A1*dNdx(jj)+A2*dNdy(jj);
+
+                    // Acceleration + Convection term
+                    Klocal.block(TI, TJ, 4, 4) += b4 * (acceFact*A0*N(jj) + af*K_Conv );
+
+                    // Diffusion term
+                    K_Diff.setZero();
+                    K_Diff(1,1) += b1 * dNdx(jj) * (lambda+2.0*mu);
+                    K_Diff(1,2) += b1 * dNdy(jj) * lambda;
+                    K_Diff(2,1) += b1 * dNdy(jj) * mu;
+                    K_Diff(2,2) += b1 * dNdx(jj) * mu;
+                    K_Diff(3,3) += b1 * dNdx(jj) * config.thermalConductivity;
+
+
+                    K_Diff(1,1) += b2 * dNdy(jj) * mu;
+                    K_Diff(1,2) += b2 * dNdx(jj) * mu;
+                    K_Diff(2,1) += b2 * dNdx(jj) * lambda;
+                    K_Diff(2,2) += b2 * dNdy(jj) * (lambda+2.0*mu);
+                    K_Diff(3,3) += b2 * dNdy(jj) * config.thermalConductivity;
+
+                    // Pressure term
+                    K_Diff(1,0) -= b1*N(jj);
+                    K_Diff(2,0) -= b1*N(jj);
+
+                    Klocal.block(TI, TJ, 4, 4) += (af*K_Diff);
+
+                    // SUPG terms
+                    // Acceleration + Convection term
+                    Klocal.block(TI, TJ, 4, 4) += W_SUPG * ( acceFact*A0*N(jj) + af*K_Conv );
+
+                    // Discontinuity capturing term
+                    //K_DC = tau_DC * A0 * (b1*dNdx(jj)+b2*dNdy(jj)) *af;
+
+                    //Klocal.block(TI, TJ, 4, 4) += K_DC;
+                }
+            }
+        } //gp
+
+        //printMatrix(Klocal); printf("\n\n\n");
+        //printVector(Flocal); printf("\n\n\n");
+
+        // add contributions from boundary conditions
+        size1 = globalDOFnums.size();
+
+        //PetscPrintf(MPI_COMM_WORLD, "\n Applying boundary conditions %d \n ", ee);
+        if(firstIteration)
+        {
+            // apply boundary conditions
+            for(ii=0; ii<size1; ii++)
+            {
+                aa = forAssyVec[ii];
+
+                if(aa == -1) // this DOF has a prescribed value
+                {
+                    fact = solnApplied[globalDOFnums[ii]];
+
+                    // check if fact is zero. We don't need to
+                    // execute the for loop if fact is zero.
+                    if( abs(fact) > 1.0e-12)
+                    {
+                        for(jj=0; jj<size1; jj++)
+                        {
+                            if( forAssyVec[jj] != -1)
+                            {
+                                Flocal(jj) -= Klocal(jj, ii) * fact;
+                            }
+                        }
+                    }
+                }
+            }
+        } // if(firstIteration)
+
+        // assemble matrices and vectors
+        //PetscPrintf(MPI_COMM_WORLD, "\n Assembling matrices and vectors \n");
+        solverPetsc->assembleMatrixAndVectorSerial(forAssyVec, Klocal, Flocal);
+
+        VecSetValues(solverPetsc->reacVec, size1, &globalDOFnums[0], &Flocal[0], ADD_VALUES);
+
+    } //Element Loop
+
+    return 0;
+}
+
+
+
+
+
+
+// Subroutine to compute the stiffness matrix and residual vector for 2D viscous compressible flows
+// using automatic differentiation feature in the Eigen library.
+int femCompressibleFlows::calcStiffnessAndResidual2D_Viscous_AutoDiff(int iter)
+{
+    int  aa, ee, ii, jj, nn, row, col, ind, size1, size2, npElem;
+    int  gp, nGP, TI, TIp1, TIp2, TIp3, TJ, TJp1, TJp2, TJp3;
+    ElementShape  elShape;
+
+    double  dvol, b1, b2, b3, b4, b5, b6, b7, b8, xx, yy, Jac;
+    double  CI=4.0, ux, uy, Temp, Pres;
+    double  fact, fact1, fact2, elemVol, charlen, param[2];
+    double  xNode[50], yNode[50];
+    double  q1, q2, q3, q4, tau1, tau2, tau3, tau_SUPG, tau_DC, veloMagn, acous_speed;
+
+    VectorXd  vel(2), velPrev(2), velPrev2(2), velExtr(2), velDot(2), velStar(2), velTemp(3);
+    VectorXd  res(3), res2(2), dp(2), Du(2), bforce(2), gradTvel(2), rStab(3);
+
+    VectorXd  U(ndof);
+    VectorXd  Un(ndof);
+    VectorXd  Udot(ndof);
+    VectorXd  dUdx(ndof);
+    VectorXd  dUdy(ndof);
+    VectorXd  dUndx(ndof);
+    VectorXd  dUndy(ndof);
+
+
+    MatrixXdRM  gradPrev(2,2), gradStar(2,2);
+
+    MatrixXdRM  A0n(4,4), A1n(4,4), A2n(4,4);
+    MatrixXdRM  I4(4,4);  I4.setZero();  I4(0,0)=1.0;  I4(1,1)=1.0;  I4(2,2)=1.0;  I4(3,3)=1.0;
+
+    double  rho = config.rho;
+    double  mu  = config.mu;
+    double  lambda = 2.0*mu/3.0;
+    //double  R = 0.714286;
+
+    double  gamma = 1.4;
+    double  Tinf  = 1.0;
+    double  cv    = config.gasConstant/(gamma-1.0);
+    double  cp    = cv + config.gasConstant;
+
+
+    double  af  = tisdata.alpha_f;
+    double  acceFact = tisdata.acceFact;
+
+    bool axsy = false;
+
+    vector<int> nodeNums, globalDOFnums, forAssyVec;
+    vector<double>  gpts1, gpts2, gwts, elemVolGP;
+
+    MatrixXdRM  matG(3,3);    matG.setZero();
+    vector<VectorXd>  Nv, dNvdx, dNvdy;
+    VectorXd  N, dNdx, dNdy;
+
+    // AD scalar with four derivative components
+    using Derivatives = Eigen::Matrix<double, 16, 1>;
+    using ADScalar    = Eigen::AutoDiffScalar<Derivatives>;
+    using ADVector    = Eigen::Matrix<ADScalar, 16, 1>;
+
+    using ADState = Eigen::Matrix<ADScalar, 4, 1>;
+    using ADMatrix4 = Eigen::Matrix<ADScalar, 4, 4>;
+    using ADMatrix2 = Eigen::Matrix<ADScalar, 2, 2>;
+
+    ADVector  nodalU, nodalUdot;
+
+    ADVector  rAD;
+
+    ADState  FconvX, FconvY, FviscX, FviscY, FpX, FpY, FtotalX, FtotalY;
+    ADMatrix4  A0, A1, A2;
+    ADMatrix2  grad_velo, tau;
+
+
+    // loop over elements and compute matrix and residual
+    PetscPrintf(MPI_COMM_WORLD, "\n Element loop \n\n");
+    assert(Mesh->elemlist_local.size() == Mesh->nElem_local);
+
+    for(int le=0; le<Mesh->getNumElemLocal(); ++le) // loop over local elements
+    {
+        ee = Mesh->elemlist_local[le]; // global element number
+
+        //cout << " ee = " << ee << endl;
+        assert(ee >= 0 && ee < Mesh->nElem_global);
+        assert(Mesh->elem_proc_id[ee] == this_mpi_proc);
+        assert(!globalDOFnumsAll[le].empty());
+        assert(!forAssyVecAll[le].empty());
+
+        // calculate stiffness and residual
+        //
+        nodeNums      = Mesh->elemConn[ee];
+        globalDOFnums = globalDOFnumsAll[le];
+        forAssyVec    = forAssyVecAll[le];
+
+        npElem = nodeNums.size();
+
+        for(ii=0;ii<npElem;ii++)
+        {
+          nn = nodeNums[ii];
+          xNode[ii] = Mesh->NodePosOrig[nn][0];
+          yNode[ii] = Mesh->NodePosOrig[nn][1];
+        }
+
+        for(int i=0; i<npElem; ++i)
+        {
+            for (int k=0; k<ndof; ++k)
+            {
+                const int local = i * ndof + k;
+                const int global = nodeNums[i] * ndof + k;
+
+                nodalU(local) = ADScalar(solnCur[global]);
+                nodalU(local).derivatives()(local) = af;
+
+                nodalUdot(local) = ADScalar(solnDotCur[global]);
+                nodalUdot(local).derivatives()(local) = acceFact;
+            }
+        }
+
+
+        nGP      = getGaussPoints2D(npElem, gpts1, gpts2, gwts);
+        elShape  = getElementShape2D(npElem);
+
+        elemVolGP.resize(nGP);
+        Nv.resize(nGP);
+        dNvdx.resize(nGP);
+        dNvdy.resize(nGP);
+
+        elemVol=0.0;
+        for(gp=0; gp<nGP; gp++)
+        {
+            Nv[gp].resize(npElem);
+            dNvdx[gp].resize(npElem);
+            dNvdy[gp].resize(npElem);
+
+            param[0] = gpts1[gp];
+            param[1] = gpts2[gp];
+
+            computeBasisFunctions2D(false, elShape, npElem, param, xNode, yNode, &Nv[gp][0], &dNvdx[gp][0], &dNvdy[gp][0], Jac);
+
+            if(Jac < 0.0)
+            {
+              cout << " Jac = " << Jac << endl;
+              cout << " Negative Jacobian in 'femCompressibleFlows::calcStiffnessAndResidual2D' for element " << ee << endl;
+              exit(1);
+            }
+
+            dvol = gwts[gp]*Jac;
+            elemVolGP[gp] = dvol;
+
+            elemVol += dvol;
+        }//gp
+
+        charlen = sqrt(4.0*abs(elemVol)/PI);
+
+        fact = 4.0/charlen/charlen;
+        matG(0,0) = fact;
+        matG(1,1) = fact;
+
+        ind = npElem*ndof;
+
+        VectorXd    Flocal(ind);
+        MatrixXdRM  Klocal(ind, ind);
+
+        N.resize(npElem);
+        dNdx.resize(npElem);
+        dNdy.resize(npElem);
+
+        Klocal.setZero();
+        Flocal.setZero();
+
+
+        for(int i=0; i<16; ++i)
+        {
+            rAD(i).value() = 0.0;
+            rAD(i).derivatives().setZero();
+        }
+
+
+        for(gp=0; gp<nGP; gp++)
+        {
+            param[0] = gpts1[gp];
+            param[1] = gpts2[gp];
+
+            computeBasisFunctions2D(false, elShape, npElem, param, xNode, yNode, N.data(), dNdx.data(), dNdy.data(), Jac);
+
+            if(Jac < 0.0)
+            {
+              cout << " Jac = " << Jac << endl;
+              cout << " Negative Jacobian in 'femCompressibleFlows::calcStiffnessAndResidual2D' for element " << ee << endl;
+              exit(1);
+            }
+
+            dvol = gwts[gp]*Jac;
+
+            // compute solution and its derivative at the GP
+            //
             Un.setZero();
-            Udot.setZero();
-            dUdx.setZero();
-            dUdy.setZero();
             dUndx.setZero();
             dUndy.setZero();
             xx = 0.0; yy = 0.0;
@@ -633,19 +1158,72 @@ int femCompressibleFlows::calcStiffnessAndResidual2D_Inviscid(int iter)
                 dUndy[3] += dNdy[ii]*b4;
             }
 
-            pres = U[0];    ux = U[1];    uy = U[2];    Temp = U[3];
+            double  pres_n = Un[0];
+            double  ux_n   = Un[1];
+            double  uy_n   = Un[2];
+            double  Temp_n = Un[3];
 
-            if( (pres <= 0.0) || (Temp <= 0.0) )
+            double  rho_n = pres_n/(config.gasConstant*Temp_n);
+            double  e_n = cv*Temp_n + 0.5*(ux_n*ux_n + uy_n*uy_n);
+            double  rDp_n = rho_n/pres_n;
+            double  rDT_n = rho_n/Temp_n;
+
+            A0n.setZero();
+            A0n(0,0) = rDp_n;                     A0n(0,3) = -rDT_n;
+            A0n(1,0) = rDp_n*ux_n;  A0n(1,1) = rho_n;  A0n(1,3) = -rDT_n*ux_n;
+            A0n(2,0) = rDp_n*uy_n;  A0n(2,2) = rho_n;  A0n(2,3) = -rDT_n*uy_n;
+            A0n(3,0) = rDp_n*e_n;
+
+            A1n.setZero();
+            A1n(0,0) = rDp_n*ux_n;           A1n(0,1) = rho_n;            A1n(0,2) = 0.0;         A1n(0,3) = -rDT_n*ux_n;
+            A1n(1,0) = rDp_n*ux_n*ux_n+1.0;  A1n(1,1) = 2.0*rho_n*ux_n;   A1n(1,2) = 0.0;         A1n(1,3) = -rDT_n*ux_n*ux_n;
+            A1n(2,0) = rDp_n*ux_n*uy_n;      A1n(2,1) = rho_n*uy_n;       A1n(2,2) = rho_n*ux_n;  A1n(2,3) = -rDT_n*ux_n*uy_n;
+            A1n(3,0) = rDp_n*ux_n*e_n;       A1n(3,1) = rho_n*e_n;        A1n(3,2) = 0.0;         A1n(3,3) = 0.0;
+
+            A2n.setZero();
+            A2n(0,0) = rDp_n*uy_n;           A2n(0,1) = 0.0;          A2n(0,2) = rho_n;           A2n(0,3) = -rDT_n*uy_n;
+            A2n(1,0) = rDp_n*uy_n*ux_n;      A2n(1,1) = rho_n*uy_n;   A2n(1,2) = rho_n*ux_n;      A2n(1,3) = -rDT_n*uy_n*ux_n;
+            A2n(2,0) = rDp_n*uy_n*uy_n+1.0;  A2n(2,1) = 0.0;          A2n(2,2) = 2.0*rho_n*uy_n;  A2n(2,3) = -rDT_n*uy_n*uy_n;
+            A2n(3,0) = rDp_n*uy_n*e_n;       A2n(3,1) = 0.0;          A2n(3,2) = rho_n*e_n;       A2n(3,3) = 0.0;
+
+
+            ADState U, Udot, dUdx, dUdy;
+            U.setConstant(ADScalar(0.0));
+            Udot.setConstant(ADScalar(0.0));
+            dUdx.setConstant(ADScalar(0.0));
+            dUdy.setConstant(ADScalar(0.0));
+            
+            for (int i = 0; i < npElem; ++i)
             {
-              cout << " pres = " << pres << endl;
+                for (int k = 0; k < ndof; ++k)
+                {
+                    const int local = i * ndof + k;
+                    U(k)    += nodalU(local) * N(i);
+                    Udot(k) += nodalUdot(local) * N(i);
+                    dUdx(k) += nodalU(local) * dNdx(i);
+                    dUdy(k) += nodalU(local) * dNdy(i);
+                }
+            }
+            
+            const ADScalar& Pres = U(0);
+            const ADScalar& ux   = U(1);
+            const ADScalar& uy   = U(2);
+            const ADScalar& Temp = U(3);
+            
+            const ADScalar rho = Pres / (config.gasConstant * Temp);
+            const ADScalar e   = cv * Temp + 0.5 * (ux * ux + uy * uy);
+            const ADScalar rDp = rho / Pres;
+            const ADScalar rDT = rho / Temp;
+
+            //Pres = U[0];    ux = U[1];    uy = U[2];    Temp = U[3];
+
+            if( (Pres.value() <= 0.0) || (Temp.value() <= 0.0) )
+            {
+              cout << " Pres = " << Pres.value() << endl;
+              cout << " Temp = " << Temp.value() << endl;
               cout << " Negative pressure or temperature in 'femCompressibleFlows::calcStiffnessAndResidual2D' for element " << ee << endl;
               exit(1);
             }
-
-            double  rho = pres/(config.gasConstant*Temp);
-            double  e = cv*Temp + 0.5*(ux*ux + uy*uy);
-            double  rDp = rho/pres;
-            double  rDT = rho/Temp;
 
             A0.setZero();
             A0(0,0) = rDp;                     A0(0,3) = -rDT;
@@ -665,34 +1243,6 @@ int femCompressibleFlows::calcStiffnessAndResidual2D_Inviscid(int iter)
             A2(2,0) = rDp*uy*uy+1.0;  A2(2,1) = 0.0;          A2(2,2) = 2.0*rho*uy;  A2(2,3) = -rDT*uy*uy;
             A2(3,0) = rDp*uy*e;       A2(3,1) = 0.0;          A2(3,2) = rho*e;       A2(3,3) = 0.0;
 
-          
-            pres = Un[0];    ux = Un[1];    uy = Un[2];    Temp = Un[3];
-
-            rho = pres/(config.gasConstant*Temp);
-            e = cv*Temp + 0.5*(ux*ux + uy*uy);
-            rDp = rho/pres;
-            rDT = rho/Temp;
-
-            A0n.setZero();
-            A0n(0,0) = rDp;                     A0n(0,3) = -rDT;
-            A0n(1,0) = rDp*ux;  A0n(1,1) = rho;  A0n(1,3) = -rDT*ux;
-            A0n(2,0) = rDp*uy;  A0n(2,2) = rho;  A0n(2,3) = -rDT*uy;
-            A0n(3,0) = rDp*e;
-
-            A1n.setZero();
-            A1n(0,0) = rDp*ux;         A1n(0,1) = rho;          A1n(0,2) = 0.0;     A1n(0,3) = -rDT*ux;
-            A1n(1,0) = rDp*ux*ux+1.0;  A1n(1,1) = 2.0*rho*ux;   A1n(1,2) = 0.0;     A1n(1,3) = -rDT*ux*ux;
-            A1n(2,0) = rDp*ux*uy;      A1n(2,1) = rho*uy;       A1n(2,2) = rho*ux;  A1n(2,3) = -rDT*ux*uy;
-            A1n(3,0) = rDp*ux*e;       A1n(3,1) = rho*e;        A1n(3,2) = 0.0;     A1n(3,3) = 0.0;
-
-            A2n.setZero();
-            A2n(0,0) = rDp*uy;         A2n(0,1) = 0.0;          A2n(0,2) = rho;         A2n(0,3) = -rDT*uy;
-            A2n(1,0) = rDp*uy*ux;      A2n(1,1) = rho*uy;       A2n(1,2) = rho*ux;      A2n(1,3) = -rDT*uy*ux;
-            A2n(2,0) = rDp*uy*uy+1.0;  A2n(2,1) = 0.0;          A2n(2,2) = 2.0*rho*uy;  A2n(2,3) = -rDT*uy*uy;
-            A2n(3,0) = rDp*uy*e;       A2n(3,1) = 0.0;          A2n(3,2) = rho*e;       A2n(3,3) = 0.0;
-
-
-
             bforce.setZero();
             if(config.bodyForce.timeFunction != -1)
             {
@@ -704,22 +1254,53 @@ int femCompressibleFlows::calcStiffnessAndResidual2D_Inviscid(int iter)
             //printMatrix(A1);
             //printMatrix(A2);
 
-            acous_speed = sqrt(gamma*const.gasConstant/rho);
+            // Convective flux
+            FconvX[0] = rho*ux;        FconvY[0] = rho*uy;
+            FconvX[1] = rho*ux*ux;     FconvY[1] = rho*ux*uy;
+            FconvX[2] = rho*uy*ux;     FconvY[2] = rho*uy*uy;
+            FconvX[3] = rho*e*ux;      FconvY[3] = rho*e*uy;
 
-            veloMagn = sqrt(ux*ux + uy*uy);
+            // Viscous flux
+            grad_velo(0,0) = dUdx[1];    grad_velo(0,1) = dUdy[1];
+            grad_velo(1,0) = dUdx[2];    grad_velo(1,1) = dUdy[2];
+            tau = mu*(grad_velo + grad_velo.transpose());
+            tau(0,0) += lambda * (grad_velo(0,0)+grad_velo(1,1));
+            tau(1,1) += lambda * (grad_velo(0,0)+grad_velo(1,1));
 
-            tau1 = 2.0*(veloMagn + acous_speed)/charlen;
+            FviscX[0] = 0.0;         FviscY[0] = 0.0;
+            FviscX[1] = tau(0,0);    FviscY[1] = tau(1,0);
+            FviscX[2] = tau(0,1);    FviscY[2] = tau(1,1);
+            FviscX[3] = -config.thermalConductivity*dUdx[3];    FviscY[3] = -config.thermalConductivity*dUdy[3];
+            
+            // Pressure flux
+            FpX[0] = 0.0;    FpY[0] = 0.0;
+            FpX[1] = Pres;   FpY[1] = 0.0;
+            FpX[2] = 0.0;    FpY[2] = Pres;
+            FpX[3] = 0.0;    FpY[3] = 0.0;
 
-            tau2 = 2.0/myTime.dt;
+            // Total flux
+            FtotalX = FconvX + FpX - FviscX; 
+            FtotalY = FconvY + FpY - FviscY;
 
-            tau_SUPG = 1.0/sqrt(tau1*tau1 + tau2*tau2);
+
+            const ADScalar acous_speed = sqrt(gamma*config.gasConstant/rho_n);
+
+            const ADScalar veloMagn = sqrt(ux_n*ux_n + uy_n*uy_n);
+
+            const ADScalar tau1 = 2.0*(veloMagn + acous_speed)/charlen;
+
+            const ADScalar tau2 = 2.0/myTime.dt;
+
+            const ADScalar tau_SUPG = 1.0/sqrt(tau1*tau1 + tau2*tau2);
             //tau_SUPG *= config.stabilisation.tauSUPG;
+            /*
             cout << " charlen = " << charlen << endl;
             cout << " veloMagn = " << veloMagn << endl;
             cout << " acous_speed = " << acous_speed << endl;
             cout << " tau1 = " << tau1 << endl;
             cout << " tau2 = " << tau2 << endl;
             cout << " tau_SUPG = " << tau_SUPG << endl;
+            */
 
             //tau_DC = tau_SUPG;
             tau_DC = 0.0;
@@ -738,51 +1319,33 @@ int femCompressibleFlows::calcStiffnessAndResidual2D_Inviscid(int iter)
                 // Galerkin terms
                 /////////////////////////////
                 // Acceleration term
-                Flocal.segment(TI, 4) -= b4*A0*Udot;
-                // spatial derivative
-                Flocal.segment(TI, 4) -= b4*(A1*dUdx+A2*dUdy);
+                rAD.segment(TI, 4) += b4*A0*Udot;
+                // flux term
+                rAD.segment(TI, 4) += (b1*FtotalX+b2*FtotalY);
 
                 // SUPG terms
                 ///////////////////////////////
-                // Acceleration term
-                Flocal.segment(TI, 4) -= (tau_SUPG*(A1n*dNdx(ii)+A2n*dNdy(ii))*dvol) * A0*Udot;
-                // spatial derivative
-                Flocal.segment(TI, 4) -= (tau_SUPG*(A1n*dNdx(ii)+A2n*dNdy(ii))*dvol) * (A1*dUdx+A2*dUdy);
+                rAD.segment(TI, 4) += (tau_SUPG*(A1n*b1+A2n*b2)) * ( A0*Udot + A1*dUdx + A2*dUdy );
 
                 // Discontinuity capturing term
                 //fact = tau_DC*dNdx(ii)*dvol;
-                //Flocal.segment(TI, 4) -= fact*dUdx;
-
-                for(jj=0;jj<npElem;jj++)
-                {
-                    TJ   = ndof*jj;
-                    TJp1 = TJ+1;
-                    TJp2 = TJ+2;
-                    TJp3 = TJ+3;
-
-                    // Galerkin terms
-                    // Acceleration
-                    Klocal.block(TI, TJ, 4, 4) += (b4*acceFact) * A0*N(jj);
-
-                    // spatial derivative
-                    Klocal.block(TI, TJ, 4, 4) += (b4*af) * (A1*dNdx(jj)+A2*dNdy(jj));
-
-                    // SUPG terms
-                    // Acceleration
-                    Klocal.block(TI, TJ, 4, 4) += (tau_SUPG*(A1n*dNdx(ii)+A2n*dNdy(ii))*dvol*acceFact) * A0*N(jj);
-
-                    // spatial derivative
-                    Klocal.block(TI, TJ, 4, 4) += (tau_SUPG*(A1n*dNdx(ii)+A2n*dNdy(ii))*dvol*af) * (A1*dNdx(jj)+A2*dNdy(jj));
-
-                    // Discontinuity capturing term
-                    //fact = tau_DC*dNdx(ii)*dvol*af;
-                    //Klocal.block(TI, TJ, 4, 4) += fact*I4*dNdx(jj);
-                }
+                //rAD.segment(TI, 4) -= fact*dUdx;
             }
         } //gp
 
-        //printMatrix(Klocal); printf("\n\n\n");
-        //printVector(Flocal); printf("\n\n\n");
+        for(int i=0; i<16; ++i)
+        {
+            Flocal(i) = -1.0 * rAD(i).value();
+            for(int j=0; j<16; ++j)
+            {
+                Klocal(i,j) = rAD(i).derivatives()(j);
+            }
+        }
+        if(ee == -10)
+        {
+          printMatrix(Klocal); printf("\n\n\n");
+          printVector(Flocal); printf("\n\n\n");
+        }
 
         // add contributions from boundary conditions
         size1 = globalDOFnums.size();
@@ -829,12 +1392,10 @@ int femCompressibleFlows::calcStiffnessAndResidual2D_Inviscid(int iter)
 
 
 
-
-
 // Subroutine generated by Codex.
 // Uses Eigen's auto-differentiation to compute the Jacobian and residual for the compressible flow equations in 2D.
 // This implementation is more modern and leverages automatic differentiation for better accuracy and maintainability.
-int femCompressibleFlows::calcStiffnessAndResidual2D_Viscous(int iter)
+int femCompressibleFlows::calcStiffnessAndResidual2D_Viscous_Codex(int iter)
 {
     using namespace CompressibleFlow2D;
     if(ndof != 4 || Mesh->getDimension() != 2)

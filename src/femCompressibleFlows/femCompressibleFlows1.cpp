@@ -1,5 +1,10 @@
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
+#include <iomanip>
+#include <locale>
+#include <sstream>
+#include "vtkErrorCode.h"
 #include "femCompressibleFlows.h"
 #include "KimMoinFlow.h"
 #include "util.h"
@@ -578,8 +583,6 @@ int  femCompressibleFlows::postProcess()
 
     vtkSmartPointer<vtkUnstructuredGrid>     uGridVTK      =  vtkSmartPointer<vtkUnstructuredGrid>::New();
     vtkSmartPointer<vtkPoints>               pointsVTK     =  vtkSmartPointer<vtkPoints>::New();
-    vtkSmartPointer<vtkVertex>               vertexVTK     =  vtkSmartPointer<vtkVertex>::New();
-
     vtkSmartPointer<vtkTriangle>             triaVTK       =  vtkSmartPointer<vtkTriangle>::New();
     vtkSmartPointer<vtkQuad>                 quadVTK       =  vtkSmartPointer<vtkQuad>::New();
     vtkSmartPointer<vtkTetra>                tetraVTK      =  vtkSmartPointer<vtkTetra>::New();
@@ -599,12 +602,6 @@ int  femCompressibleFlows::postProcess()
 
     vtkSmartPointer<vtkXMLUnstructuredGridWriter>  writerUGridVTK =  vtkSmartPointer<vtkXMLUnstructuredGridWriter>::New();
 
-    //                       {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
-    int  tria10nodemap[10] = {0, 2, 1, 8, 7, 6, 5, 4, 3, 9};
-
-    //                       {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
-    int  quad16nodemap[16] = {0, 1, 2, 3, 4, 5, 6, 7, 9, 8, 11, 10, 12, 13, 15, 14};
-
     //                        {0,1,2,3,4,5,6,7,8,9, 10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26};
     int  hexa27nodemap[27] =  {0,1,2,3,4,5,6,7,8,11,16, 9,17,10,18,19,12,15,13,14,24,22,20,21,23,25,26};
 
@@ -614,12 +611,7 @@ int  femCompressibleFlows::postProcess()
     //                        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
     int  tetra10nodemap[10] = {0, 1, 2, 3, 4, 5, 6, 7, 9, 8};
 
-    //                        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15,16,17,18,19};
-    int  tetra20nodemap[20] = {0, 2, 3, 1, 9, 8, 14, 15,11,10, 5, 4,12,13,6,7,18,19,16,17};
-
-    int  ee, ii, jj, kk, nn, n1, n2, npElem;
-    double  val, vec[3]={0.0,0.0,0.0};
-    vector<int> nodeNums;
+    int ii;
 
     // Each rank writes only its owned elements. Points shared by elements on
     // different ranks are intentionally duplicated in the VTU pieces.
@@ -640,8 +632,8 @@ int  femCompressibleFlows::postProcess()
     }
 
     veloVTK->SetName("Velo");
-    veloVTK->SetNumberOfTuples(localToGlobal.size());
     veloVTK->SetNumberOfComponents(3);
+    veloVTK->SetNumberOfTuples(localToGlobal.size());
 
     presVTK->SetName("Pres");
     presVTK->SetNumberOfTuples(localToGlobal.size());
@@ -656,29 +648,27 @@ int  femCompressibleFlows::postProcess()
     timeVTK->SetNumberOfTuples(1);
     timeVTK->SetValue(0, myTime.cur);
 
-    vtkIdType pt[10];
-
-    if(Mesh->ndim == 2)
+    const bool is2D = Mesh->ndim == 2;
+    pointsVTK->SetDataTypeToFloat();
+    for(size_t localNode = 0; localNode < localToGlobal.size(); ++localNode)
     {
-      for(ii=0; ii<localToGlobal.size(); ii++)
-      {
-        const int globalNode = localToGlobal[ii];
-        pt[0] = pointsVTK->InsertNextPoint(Mesh->NodePosOrig[globalNode][0], Mesh->NodePosOrig[globalNode][1], 0.0);
+      const int globalNode = localToGlobal[localNode];
+      const auto& point = Mesh->NodePosOrig[globalNode];
+      pointsVTK->InsertNextPoint(point[0], point[1], is2D ? 0.0 : point[2]);
 
-        kk = globalNode*ndof;
+      const PetscInt offset = static_cast<PetscInt>(globalNode)*ndof;
+      presVTK->SetValue(localNode, soln[offset]);
+      tempVTK->SetValue(localNode, soln[offset + Mesh->ndim + 1]);
+      veloVTK->SetTuple3(localNode, soln[offset+1], soln[offset+2],
+                        is2D ? 0.0 : soln[offset+3]);
+    }
 
-        presVTK->SetTuple1(ii, soln[kk]);
-        tempVTK->SetTuple1(ii, soln[kk+3]);
-
-        vec[0] = soln[kk+1];
-        vec[1] = soln[kk+2];
-        veloVTK->InsertTuple(ii, vec);
-      }
-
+    if(is2D)
+    {
       for(int ee : Mesh->elemlist_local)
       {
-        nodeNums = Mesh->elemConn[ee];
-        npElem   = nodeNums.size();
+        const auto& nodeNums = Mesh->elemConn[ee];
+        const int npElem = nodeNums.size();
 
         if(npElem == 3)
         {
@@ -712,26 +702,10 @@ int  femCompressibleFlows::postProcess()
     }
     else // (ndim == 3)
     {
-      for(ii=0; ii<localToGlobal.size(); ii++)
-      {
-        const int globalNode = localToGlobal[ii];
-        pt[0] = pointsVTK->InsertNextPoint(Mesh->NodePosOrig[globalNode][0], Mesh->NodePosOrig[globalNode][1], Mesh->NodePosOrig[globalNode][2]);
-
-        kk = globalNode*ndof;
-
-        presVTK->SetTuple1(ii, soln[kk]);
-        tempVTK->SetTuple1(ii, soln[kk+4]);
-
-        vec[0] = soln[kk+1];
-        vec[1] = soln[kk+2];
-        vec[2] = soln[kk+3];
-        veloVTK->InsertTuple(ii, vec);
-      }
-
       for(int ee : Mesh->elemlist_local)
       {
-        nodeNums = Mesh->elemConn[ee];
-        npElem   = nodeNums.size();
+        const auto& nodeNums = Mesh->elemConn[ee];
+        const int npElem = nodeNums.size();
 
         assert(npElem > 0);
 
@@ -786,31 +760,84 @@ int  femCompressibleFlows::postProcess()
     uGridVTK->GetPointData()->SetVectors(veloVTK);
     uGridVTK->GetFieldData()->AddArray(timeVTK);
 
+
+    if((n_mpi_procs > 1) && (this_mpi_proc == 0))
+    {
+      char fnameMaster[500];
+      sprintf(fnameMaster,"%s%s%06d%s", config.project_name.c_str(),"-",fileCount,".pvtu");
+
+      vtkSmartPointer<vtkXMLPUnstructuredGridWriter> writeruGridP  =  vtkSmartPointer<vtkXMLPUnstructuredGridWriter>::New();
+
+      writeruGridP->SetFileName(fnameMaster);
+      writeruGridP->SetInputData(uGridVTK);
+      writeruGridP->SetNumberOfPieces(n_mpi_procs);
+      writeruGridP->SetStartPiece(0);
+      writeruGridP->SetEndPiece(n_mpi_procs-1);
+      writeruGridP->Write();
+    }
+
+    // this barrier is important. Without it all the sub-files contain the mesh from processor 0.
+    MPI_Barrier(MPI_COMM_WORLD);
+
+    // write individual vtu files
+    char fnameLocal[500];
+    if(n_mpi_procs > 1)
+      sprintf(fnameLocal,"%s%s%06d%s%d%s", config.project_name.c_str(),"-",fileCount,"_",this_mpi_proc,".vtu"); 
+    else
+      sprintf(fnameLocal,"%s%s%06d%s", config.project_name.c_str(),"-",fileCount,".vtu"); 
+
+    writerUGridVTK->SetFileName(fnameLocal);
+    writerUGridVTK->SetInputData(uGridVTK);
+    writerUGridVTK->Write();
+
+    /*
     // Write one VTU piece on each rank. Preserve the historical filename for
     // serial runs; parallel runs are opened through the PVTU descriptor.
-    char VTKfilename[512];
-    if(n_mpi_procs == 1)
-      snprintf(VTKfilename, sizeof(VTKfilename), "%s-%06d.vtu", config.project_name.c_str(), fileCount);
-    else
-      snprintf(VTKfilename, sizeof(VTKfilename), "%s-%06d-rank%06d.vtu", config.project_name.c_str(), fileCount, this_mpi_proc);
+    ostringstream stepName;
+    stepName.imbue(locale::classic());
+    stepName << config.project_name << '-' << setfill('0') << setw(6) << fileCount;
+    const string stepBase = stepName.str();
+    const string datasetFilename = stepBase + (n_mpi_procs == 1 ? ".vtu" : ".pvtu");
+    const auto pieceFilename = [&](int rank)
+    {
+      ostringstream name;
+      name.imbue(locale::classic());
+      name << stepBase << "-rank" << setfill('0') << setw(6) << rank << ".vtu";
+      return name.str();
+    };
+    const auto xmlAttribute = [](const string& value)
+    {
+      string escaped;
+      for(char c : value)
+      {
+        switch(c)
+        {
+          case '&': escaped += "&amp;"; break;
+          case '<': escaped += "&lt;"; break;
+          case '"': escaped += "&quot;"; break;
+          case '\t': escaped += "&#9;"; break;
+          case '\n': escaped += "&#10;"; break;
+          case '\r': escaped += "&#13;"; break;
+          default: escaped += c; break;
+        }
+      }
+      return escaped;
+    };
 
-    writerUGridVTK->SetFileName(VTKfilename);
+    const string vtuFilename = n_mpi_procs == 1 ? datasetFilename : pieceFilename(this_mpi_proc);
+    writerUGridVTK->SetFileName(vtuFilename.c_str());
     writerUGridVTK->SetInputData(uGridVTK);
-    int localWriteFailed = (writerUGridVTK->Write() == 0);
+    const int localWriteFailed = (writerUGridVTK->Write() == 0 ||
+                                  writerUGridVTK->GetErrorCode() != vtkErrorCode::NoError);
     int anyWriteFailed = 0;
     MPI_Allreduce(&localWriteFailed, &anyWriteFailed, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
     if(anyWriteFailed)
       throw runtime_error("At least one MPI rank failed to write its VTU piece");
 
-    MPI_Barrier(MPI_COMM_WORLD);
-
     int manifestWriteFailed = 0;
     if((n_mpi_procs > 1) && (this_mpi_proc == 0))
     {
-      char PVTUfilename[512];
-      snprintf(PVTUfilename, sizeof(PVTUfilename), "%s-%06d.pvtu", config.project_name.c_str(), fileCount);
-
-      ofstream pvtu(PVTUfilename);
+      ofstream pvtu(datasetFilename);
       if(!pvtu)
         manifestWriteFailed = 1;
       else
@@ -818,29 +845,30 @@ int  femCompressibleFlows::postProcess()
         pvtu << "<?xml version=\"1.0\"?>\n"
              << "<VTKFile type=\"PUnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
              << "  <PUnstructuredGrid GhostLevel=\"0\">\n"
-             << "    <PPointData Scalars=\"pressure\" Vectors=\"velocity\">\n"
-             << "      <PDataArray type=\"Float32\" Name=\"pressure\" NumberOfComponents=\"1\"/>\n"
-             << "      <PDataArray type=\"Float32\" Name=\"velocity\" NumberOfComponents=\"3\"/>\n"
-             << "    </PPointData>\n"
-             << "    <PCellData/>\n"
+             << "    <PPointData Scalars=\"" << presVTK->GetName()
+             << "\" Vectors=\"" << veloVTK->GetName() << "\">\n";
+
+        for(vtkFloatArray* array : {presVTK.GetPointer(), tempVTK.GetPointer(), veloVTK.GetPointer()})
+        {
+          pvtu << "      <PDataArray type=\"Float32\" Name=\"" << array->GetName()
+               << "\" NumberOfComponents=\"" << array->GetNumberOfComponents() << "\"/>\n";
+        }
+
+        pvtu << "    </PPointData>\n"
              << "    <PPoints>\n"
              << "      <PDataArray type=\"Float32\" NumberOfComponents=\"3\"/>\n"
              << "    </PPoints>\n";
 
         for(int rank=0; rank<n_mpi_procs; rank++)
         {
-          char pieceFilename[512];
-          snprintf(pieceFilename, sizeof(pieceFilename), "%s-%06d-rank%06d.vtu", config.project_name.c_str(), fileCount, rank);
-          string pieceSource(pieceFilename);
-          const auto lastSeparator = pieceSource.find_last_of("/\\");
-          if(lastSeparator != string::npos)
-            pieceSource.erase(0, lastSeparator+1);
-          pvtu << "    <Piece Source=\"" << pieceSource << "\"/>\n";
+          const string source = filesystem::path(pieceFilename(rank)).filename().string();
+          pvtu << "    <Piece Source=\"" << xmlAttribute(source) << "\"/>\n";
         }
 
         pvtu << "  </PUnstructuredGrid>\n"
              << "</VTKFile>\n";
 
+        pvtu.close();
         if(!pvtu)
           manifestWriteFailed = 1;
       }
@@ -856,16 +884,7 @@ int  femCompressibleFlows::postProcess()
     int collectionWriteFailed = 0;
     if(this_mpi_proc == 0)
     {
-      char datasetFilename[512];
-      if(n_mpi_procs == 1)
-        snprintf(datasetFilename, sizeof(datasetFilename), "%s", VTKfilename);
-      else
-        snprintf(datasetFilename, sizeof(datasetFilename), "%s-%06d.pvtu", config.project_name.c_str(), fileCount);
-
-      string datasetSource(datasetFilename);
-      const auto lastSeparator = datasetSource.find_last_of("/\\");
-      if(lastSeparator != string::npos)
-        datasetSource.erase(0, lastSeparator+1);
+      const string datasetSource = filesystem::path(datasetFilename).filename().string();
 
       outputTimes.push_back(myTime.cur);
       outputFiles.push_back(datasetSource);
@@ -876,6 +895,7 @@ int  femCompressibleFlows::postProcess()
         collectionWriteFailed = 1;
       else
       {
+        pvd.imbue(locale::classic());
         pvd.precision(17);
         pvd << "<?xml version=\"1.0\"?>\n"
             << "<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
@@ -885,12 +905,13 @@ int  femCompressibleFlows::postProcess()
         {
           pvd << "    <DataSet timestep=\"" << outputTimes[output]
               << "\" group=\"\" part=\"0\" file=\""
-              << outputFiles[output] << "\"/>\n";
+              << xmlAttribute(outputFiles[output]) << "\"/>\n";
         }
 
         pvd << "  </Collection>\n"
             << "</VTKFile>\n";
 
+        pvd.close();
         if(!pvd)
           collectionWriteFailed = 1;
       }
@@ -899,7 +920,15 @@ int  femCompressibleFlows::postProcess()
     if(n_mpi_procs > 1)
       MPI_Bcast(&collectionWriteFailed, 1, MPI_INT, 0, MPI_COMM_WORLD);
     if(collectionWriteFailed)
+    {
+      if(this_mpi_proc == 0)
+      {
+        outputTimes.pop_back();
+        outputFiles.pop_back();
+      }
       throw runtime_error("Failed to write the PVD time-series index");
+    }
+    */
 
     fileCount++;
 

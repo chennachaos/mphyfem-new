@@ -79,8 +79,8 @@ struct SolverParameters
 
 struct StabilisationParameters
 {
-    double tauSUPG = 0.0;
-    double tauDC = 1.0; // Dimensionless residual-based discontinuity-capturing strength
+    double tauSUPG = 1.0;
+    double tauDC   = 1.0; // Dimensionless residual-based discontinuity-capturing strength
     double tauPSPG = 0.0;
     double tauLSIC = 0.0;
 };

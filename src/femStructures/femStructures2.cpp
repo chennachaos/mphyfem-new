@@ -187,6 +187,7 @@ int  femStructures::solveImplicitNewton()
     //writeOutputData();
 
     bool  convergedFlagPrev = false, convergedFlag = false;
+    double  rhsNormStart;
     computerTimeTimeLoop = MPI_Wtime();
 
     //Time loop
@@ -256,7 +257,7 @@ int  femStructures::solveImplicitNewton()
                 Kglobal.coeffRef(row, row) = 1.0;
 
                 if(firstIteration)
-                  Fglobal[row] = dispApplied[row];
+                  Fglobal[row] = SolnData.dispApplied[row];
                 else
                   Fglobal[row] = 0.0;
             }
@@ -266,6 +267,7 @@ int  femStructures::solveImplicitNewton()
             //printVector(Fglobal);
 
             rhsNorm = Fglobal.norm();
+            if(iter == 1) rhsNormStart = rhsNorm;
 
             PetscPrintf(MPI_COMM_WORLD, " Iteration = %d  \t RHS norm = %E \n", iter, rhsNorm);
 
@@ -275,7 +277,7 @@ int  femStructures::solveImplicitNewton()
                 throw runtime_error("NAN/INF found in RHS in femStructures::solveFullyImplicit() ...");
             }
 
-            if(rhsNorm < config.solverparams.abs_tol)
+            if( (rhsNorm < config.solverparams.abs_tol) || (rhsNorm/rhsNormStart < config.solverparams.rel_tol) )
             {
                 PetscPrintf(MPI_COMM_WORLD, " Solution converged below the specified tolerance. \n\n");
                 convergedFlag = true;
@@ -289,7 +291,7 @@ int  femStructures::solveImplicitNewton()
 
                 solver.compute(Kglobal);
 
-                dispIncr = solver.solve(Fglobal);
+                SolnData.dispIncr = solver.solve(Fglobal);
                 //printVector(dispIncr);
 
                 //cout << " Solver info   = " << solver.info() << endl;
@@ -304,7 +306,7 @@ int  femStructures::solveImplicitNewton()
                 if(debug) PetscPrintf(MPI_COMM_WORLD, "\n\n Elapsed time for PETSc solver = %f seconds \n\n", timerVal );
 
                 // update solution vector
-                disp += dispIncr;
+                SolnData.disp += SolnData.dispIncr;
             }
         } //Iteration Loop
 
@@ -367,6 +369,7 @@ int femStructures::calcStiffnessAndResidual()
     int ii, jj, nsize, row, col;
   
     if(debug) cout << "\n\n Zeroing matrix entries \n\n" << endl;
+
     Kglobal *= 0.0;
     Fglobal.setZero();
 
@@ -376,18 +379,7 @@ int femStructures::calcStiffnessAndResidual()
     // loop over elements
     for(int ee=0; ee<mesh->getNumElemLocal(); ee++)
     {
-        calculate_stiffness_residual_beam_2D_2noded(ElementTypeDataList[0].elemData,
-                                                    mesh->elemConn[ee],
-                                                    mesh->NodePosOrig,
-                                                    tisdata,
-                                                    disp,
-                                                    dispCur,
-                                                    velo,
-                                                    veloCur,
-                                                    acce,
-                                                    acceCur,
-                                                    Klocal,
-                                                    Flocal);
+        elems[ee]->calcStiffnessAndResidual(Klocal, Flocal);
 
         //printMatrix(Klocal);
         //printVector(Flocal);
@@ -425,10 +417,7 @@ int femStructures::calcStiffnessAndResidual()
 
 int femStructures::calcResidual()
 {
-    int ii, jj, nsize, row, col;
-  
     if(debug) cout << "\n\n Zeroing matrix entries \n\n" << endl;
-
     Fglobal.setZero();
 
     VectorXd    Flocal;
@@ -436,26 +425,16 @@ int femStructures::calcResidual()
     // loop over elements
     for(int ee=0; ee<mesh->getNumElemLocal(); ee++)
     {
-        calculate_residual_beam_2D_2noded(ElementTypeDataList[0].elemData,
-                                          mesh->elemConn[ee],
-                                          mesh->NodePosOrig,
-                                          tisdata,
-                                          dispPrev,
-                                          veloPrev,
-                                          accePrev,
-                                          Flocal);
-
+        elems[ee]->calcInternalForces(Flocal);
         //printVector(Flocal);
 
         const auto& forAssy = forAssyVecAll[ee];
-        nsize = forAssy.size();
-        //printVector(forAssy);
+        const int nsize = forAssy.size();
 
-        // Assemble element Klocal and Flocal to global quantities
-        for(ii=0; ii<nsize; ii++)
+        // Assemble element Flocal to global quantities
+        for(int ii=0; ii<nsize; ii++)
         {
-            row = forAssy[ii];
-
+            const int row = forAssy[ii];
             if(row != -1) // We do not assemble the entries corresponding to the specified DOFs
             {
                 Fglobal(row) += Flocal(ii);
@@ -469,8 +448,8 @@ int femStructures::calcResidual()
 
 int  femStructures::calcMassMatrix()
 {
-    bool lumped_flag = false;
-    //lumped_flag = true;
+    bool MassLumping = false;
+    MassLumping = true;
 
     MatrixXdRM  Mlocal;
 
@@ -481,12 +460,9 @@ int  femStructures::calcMassMatrix()
     // loop over elements
     for(int ee=0; ee<mesh->getNumElemLocal(); ee++)
     {
-        calculate_massmatrix_beam_2D_2noded(ElementTypeDataList[0].elemData,
-                                            mesh->elemConn[ee],
-                                            mesh->NodePosOrig,
-                                            lumped_flag,
-                                            Mlocal);
+        elems[ee]->calcMassMatrix(MassLumping, Mlocal);
         //printMatrix(Mlocal);
+
         const auto& forAssy = forAssyVecAll[ee];
 
         const int nsize = forAssy.size();
@@ -514,7 +490,6 @@ int  femStructures::calcMassMatrix()
     {
       Kglobal.coeffRef(dof, dof) = 1.0;
     }
-
     //Kglobal.makeCompressed();
 
     solver.compute(Kglobal);
@@ -529,14 +504,12 @@ int  femStructures::solveExplicit()
 {
     PetscPrintf(MPI_COMM_WORLD, " Solving with Explicit Solver \n\n\n");
 
-    int  stepsCompleted=1, ii, jj, row, iter, iterPrevStep;
-
-
     calcMassMatrix();
 
     // time integration scheme parameters
-    double  gamma = 1.5;
-    double  beta  = 13.0/12.0; // for 3rd-order scheme
+    const  double  alpha_m = 1.0;
+    const  double  gamma = 0.5 + alpha_m;
+    const  double  beta  = alpha_m + 1.0/12.0; // for 3rd-order scheme
 
     setInitialConditions();
     //saveSolution();
@@ -547,13 +520,16 @@ int  femStructures::solveExplicit()
 
     computerTimeTimeLoop = MPI_Wtime();
 
+    int  stepsCompleted=1, ii, jj, row;
+
+    cout << " Starting time loop ... \n\n" << endl;
     //Time loop
     while( (myTime.cur <= (config.solverparams.timeFinal-EPSILON)) && (stepsCompleted <= config.solverparams.stepsMax) )
     {
-        // do a time update: reset variables and flags, and prediction step of fields
+        // do a time update
         timeUpdate();
 
-        if( stepsCompleted%config.solverparams.outputFrequency == 0 )
+        if( debug || stepsCompleted%config.solverparams.outputFrequency == 0 )
         {
           PetscPrintf(MPI_COMM_WORLD, " ==================================================================== \n");
           PetscPrintf(MPI_COMM_WORLD, " Time step number     =  %d  \n", stepsCompleted);
@@ -566,7 +542,7 @@ int  femStructures::solveExplicit()
 
 
         // TODO: add iterations at each time step to the explicit scheme
-        for(iter=1; iter<=1; iter++)
+        for(int iter=1; iter<=1; iter++)
         {
             calcResidual();
 
@@ -576,7 +552,6 @@ int  femStructures::solveExplicit()
             for (const auto& group : nodalForceGroups)
             {
                 int timeFunction = group.timeFunction;
-                //cout << "timeFunction = " << timeFunction << endl;
 
                 double  factor = 1.0;
                 if(timeFunction != -1) factor = config.timeFunctions[timeFunction]->getValue();
@@ -591,13 +566,8 @@ int  femStructures::solveExplicit()
             // Since we solve for acceleration, we replace the RHS with zero
             for(int ii=0; ii<dofs_specified.size(); ii++)
             {
-                row = dofs_specified[ii];
-
-                Fglobal[row] = 0.0;
+              Fglobal[ dofs_specified[ii] ] = 0.0;
             }
-
-            rhsNormPrev = rhsNorm;
-
             //printVector(Fglobal);
 
             rhsNorm = Fglobal.norm();
@@ -607,15 +577,12 @@ int  femStructures::solveExplicit()
                 throw runtime_error("NAN/INF found in RHS in femStructures::solveFullyImplicit() ...");
             }
 
-            acce = solver.solve(Fglobal);
-
-            //cout << " Solver info   = " << solver.info() << endl;
+            // Solve for acceleration
+            SolnData.acce = solver.solve(Fglobal);
 
             // update displacement and velocity DOFs
-            //disp = dispPrev + myTime.dt*veloPrev + myTime.dt*myTime.dt*(tisdata.beta*acce + (0.5-tisdata.beta)*accePrev);
-            //velo = veloPrev + myTime.dt*(tisdata.gamma*acce + (1.0-tisdata.gamma)*accePrev);
-            disp = dispPrev + myTime.dt*veloPrev + myTime.dt*myTime.dt*(beta*acce + (0.5-beta)*accePrev);
-            velo = veloPrev + myTime.dt*(gamma*acce + (1.0-gamma)*accePrev);
+            SolnData.disp = SolnData.dispPrev + myTime.dt*SolnData.veloPrev + myTime.dt*myTime.dt*(beta*SolnData.acce + (0.5-beta)*SolnData.accePrev);
+            SolnData.velo = SolnData.veloPrev + myTime.dt*(gamma*SolnData.acce + (1.0-gamma)*SolnData.accePrev);
 
         } //Iteration Loop
 
@@ -623,7 +590,6 @@ int  femStructures::solveExplicit()
         if( stepsCompleted%config.solverparams.outputFrequency == 0 )
         {
             postProcess();
-
             //writeOutputData();
         }
 
@@ -632,9 +598,7 @@ int  femStructures::solveExplicit()
         myTime.stck();
 
         stepsCompleted++;
-
     } //Time loop
-
 
     computerTimeTimeLoop = MPI_Wtime() - computerTimeTimeLoop;
 

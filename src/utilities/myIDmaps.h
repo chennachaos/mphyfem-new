@@ -158,12 +158,12 @@ enum  {
      ELEM_SOLID_3D_TETRA11_MIXED1  = 55,
      ELEM_SOLID_3D_TETRA20_MIXED1  = 56,
      //
-     ELEM_TRUSS_2D_NODES2    = 101,
-     ELEM_BEAM_2D_NODES2     = 102,
-     ELEM_BEAM_2D_NODES3     = 103,
-     ELEM_TRUSS_3D_NODES2    = 151,
-     ELEM_BEAM_3D_NODES2     = 152,
-     ELEM_BEAM_3D_NODES3     = 153,
+     ELEM_TRUSS_2D           = 101,
+     ELEM_BEAM_2D_2NODED     = 102,
+     ELEM_BEAM_2D_3NODED     = 103,
+     ELEM_TRUSS_3D           = 151,
+     ELEM_BEAM_3D_2NODED     = 152,
+     ELEM_BEAM_3D_3NODED     = 153,
      //
      ELEM_SHELL_FLAT_QUAD4   = 201,
      //
@@ -205,9 +205,11 @@ inline  int  getElementID_Standard(std::string& matkey)
      {"ELEM_SOLID_3D_TETRA20_MIXED1",    ELEM_SOLID_3D_TETRA20_MIXED1},
      //
      {"ELEM_TRUS_2D",                    0101},
-     {"ELEM_BEAM_2D_NODES2",             ELEM_BEAM_2D_NODES2},
+     {"ELEM_BEAM_2D_2NODED",             ELEM_BEAM_2D_2NODED},
+     {"ELEM_BEAM_2D_3NODED",             ELEM_BEAM_2D_3NODED},
      {"ELEM_TRUS_3D",                    0151},
-     {"ELEM_BEAM_3D",                    0152},
+     {"ELEM_BEAM_3D_2NODED",             ELEM_BEAM_3D_2NODED},
+     {"ELEM_BEAM_3D_3NODED",             ELEM_BEAM_3D_3NODED},
      {"ELEM_SHELL_FLAT_QUAD4",           ELEM_SHELL_FLAT_QUAD4},
      {"dummy",0},
      //

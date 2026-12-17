@@ -4,6 +4,7 @@
 
 #include "headersBasic.h"
 #include "headersEigen.h"
+#include "TimeIntegrationSchemeData.h"
 
 using namespace std;
 
@@ -14,24 +15,21 @@ class  SolutionDataSolid
 
   public:
 
-    string  timeIntegrationScheme;
-    bool firstIter, TRULY_INCOMPRESSIBLE, MassLumping;
+    TimeIntegrationSchemeData  tisdata;
+
+    bool firstIter, TRULY_INCOMPRESSIBLE;
     int  timeStepCount;
-    double  spectralRadius;
 
     VectorXd  disp, dispPrev, dispCur, dispDot, dispDotPrev, dispDotCur, dispIncr, dispExtrap;
     VectorXd  velo, veloPrev, veloCur, veloIncr;
     VectorXd  acce, accePrev, acceCur, acceIncr;
     VectorXd  mpot, mpotPrev, mpotCur, mpotIncr;
-    VectorXd  dispInit, veloInit, mpotInit;
+    VectorXd  dispInit, veloInit, acceInit, dispDotInit, mpotInit;
     VectorXd  dispApplied, mpotApplied;
-    VectorXd  dispPrev2, veloPrev2, mpotPrev2, dispPrev3;
+    VectorXd  dispPrev2, veloPrev2, accePrev2, mpotPrev2, dispPrev3;
     VectorXd  pres, presPrev, presPrev2, presCur, presIncr, presInit, presApplied;
 
-
-    VectorXd  td, rhsVec, force, forcePrev, reac;
-
-    vector<int>   node_map_new_to_old, node_map_old_to_new;
+    VectorXd  rhsVec, force, forcePrev, reac;
 
 
     SolutionDataSolid();
@@ -42,21 +40,19 @@ class  SolutionDataSolid
 
     string  getTimeIncrementScheme()
     {
-      return  timeIntegrationScheme;
+      return  tisdata.scheme_type;
     }
 
     double  getSpectralRadius()
     {
-      return  spectralRadius;
+      return  tisdata.rho_inf;
     }
 
     void  setSpectralRadius(double ttt);
 
-    void  printSelf();
-
     void  initialise(int size1=0, int size2=0, int size3=0, int size4=0);
 
-    void  setTimeParam();
+    void  setTimeParameters();
 
     void  predictSolution();
 

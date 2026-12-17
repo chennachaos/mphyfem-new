@@ -128,8 +128,9 @@ class femCompressibleFlows
         int  calcStiffnessAndResidual(int iter);
 
         //int  calcStiffnessAndResidual2D(int iter);
-        int  calcStiffnessAndResidual2D_Viscous(int iter);
-        int  calcStiffnessAndResidual2D_Inviscid(int iter);
+        int  calcStiffnessAndResidual2D_Viscous_Codex(int iter);
+        int  calcStiffnessAndResidual2D_Viscous_AutoDiff(int iter);
+        int  calcStiffnessAndResidual2D_Viscous_Exact(int iter);
         int  calcStiffnessAndResidual3D(int iter);
 
         ///////////////////////////////////////////////////////////

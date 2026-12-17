@@ -9,6 +9,8 @@
 #include "QuadratureUtil.h"
 #include "BasisFunctionsLagrange.h"
 #include "myIDmaps.h"
+#include "NewLagrangeElement.h"
+
 
 extern  MyTime  myTime;
 extern  bool    debug;
@@ -80,8 +82,13 @@ int femStructures::readConfiguration(string& config_fname)
 
     config.read(config_fname, PROBLEM_TYPE);
 
+    string fname = "./inputs/" + config.meshprefix + ".msh";
+    readInputGMSH(fname);
+
 
     YAML::Node root = YAML::LoadFile(config_fname);
+
+    readDomains(root);
 
     readElementProps(root);
 
@@ -94,6 +101,39 @@ int femStructures::readConfiguration(string& config_fname)
 
     return 0;
 }
+
+
+
+
+int  femStructures::readDomains(const YAML::Node& root)
+{
+    const auto& domains = root["domains"];
+
+    if(!domains)
+    {
+        throw std::runtime_error("Missing 'domains' section in config file");
+    }
+
+    for(const auto&  entry : domains)
+    {
+        string  name = entry.first.as<string>();
+        cout << "name = " << name << endl;
+
+        for(auto& dom : mesh->Domains)
+        {
+          cout << " domain label = " << name << '\t' << dom->getLabel() << endl;
+          if( name.compare( dom->getLabel() ) == 0 )
+          {
+            dom->matId  = entry.second["material"].as<int>();
+            dom->elemId = entry.second["element"].as<int>();
+          }
+        }
+    }
+
+
+    return 0;
+}
+
 
 
 
@@ -114,7 +154,7 @@ int  femStructures::readElementProps(const YAML::Node& root)
 
     std::set<int> usedIds;
 
-    for (std::size_t i = 0; i < elements.size(); ++i)
+    for(std::size_t i = 0; i < elements.size(); ++i)
     {
         const YAML::Node elem = elements[i];
 
@@ -134,15 +174,15 @@ int  femStructures::readElementProps(const YAML::Node& root)
           }
         }
         
-        ElementTypeData ed;
+        ElementTypeData *ed = new ElementTypeData();
 
         try
         {
-            ed.id            = elem["id"].as<int>();
-            ed.elemTypeName  = elem["type"].as<std::string>();
-            ed.elemData      = elem["data"].as<std::vector<double>>();
+            ed->id            = elem["id"].as<int>();
+            ed->elemTypeName  = elem["type"].as<std::string>();
+            ed->elemData      = elem["data"].as<std::vector<double>>();
 
-            ed.elemTypeNameNum = getElementID_Standard(ed.elemTypeName);
+            ed->elemTypeNameNum = getElementID_Standard(ed->elemTypeName);
         }
         catch(const YAML::Exception& e)
         {
@@ -150,25 +190,25 @@ int  femStructures::readElementProps(const YAML::Node& root)
         }
 
         // validate ID
-        if(ed.id < 1)
+        if(ed->id < 1)
         {
           throw std::runtime_error(context + ": id must be positive.");
         }
 
 
-        if (!usedIds.insert(ed.id).second)
+        if (!usedIds.insert(ed->id).second)
         {
-            throw std::runtime_error(context + ": duplicate element id " + std::to_string(ed.id));
+            throw std::runtime_error(context + ": duplicate element id " + std::to_string(ed->id));
         }
 
         // Validate element type
-        if (ed.elemTypeName.empty())
+        if (ed->elemTypeName.empty())
         {
             throw std::runtime_error(context + ": elemTypeName cannot be empty.");
         }
 
         // Validate data
-        if (!elem["data"].IsSequence() || ed.elemData.empty())
+        if (!elem["data"].IsSequence() || ed->elemData.empty())
         {
             throw std::runtime_error(context + ": data must be a non-empty sequence.");
         }
@@ -176,18 +216,18 @@ int  femStructures::readElementProps(const YAML::Node& root)
         // Optional fields
         try
         {
-            if (elem["2d_behaviour"])
+            if (elem["behaviour"])
             {
-                ed.behaviour2D = elem["2d_behaviour"].as<std::string>();
+                ed->behaviour = elem["behaviour"].as<std::string>();
             }
 
             if (elem["thickness"])
             {
-                ed.thickness = elem["thickness"].as<double>();
+                ed->thickness = elem["thickness"].as<double>();
 
                 // overwrite thickness to 1.0 if the 2D behaviour is plane-strain
-                if(ed.behaviour2D == "pstrain")
-                  ed.thickness = 1.0;
+                if(ed->behaviour == "pstrain")
+                  ed->thickness = 1.0;
             }
         }
         catch (const YAML::Exception& e)
@@ -195,7 +235,7 @@ int  femStructures::readElementProps(const YAML::Node& root)
             throw std::runtime_error(context + ": invalid optional field: " + e.what());
         }
 
-        if(elem["thickness"] && ed.thickness <= 0.0)
+        if(elem["thickness"] && ed->thickness <= 0.0)
         {
             throw std::runtime_error(context + ": thickness must be positive.");
         }
@@ -206,7 +246,7 @@ int  femStructures::readElementProps(const YAML::Node& root)
 
     for (const auto& elem : ElementTypeDataList)
     {
-        elementTypeMap.emplace(elem.id, elem);
+        elementTypeMap.emplace(elem->id, elem);
     }
 
     // Access
@@ -419,9 +459,6 @@ int femStructures::prepareInputData()
 {
     if(debug)  PetscPrintf(MPI_COMM_WORLD, "\n\n  femStructures::prepareInputData()  .... STARTED ...\n\n");
 
-    string fname = "./inputs/" + config.meshprefix + ".msh";
-    readInputGMSH(fname);
-
 
     mesh->plotMesh();
     mesh->checkBoundaryElementQuadraturePoints();
@@ -442,14 +479,9 @@ int femStructures::prepareInputData()
         const auto it = patchesByLabel.find(patch_label);
         if (it == patchesByLabel.end())
             throw std::runtime_error("Boundary patch not found: " + patch_label);
-        it->second->setOutputFlag();
+        it->second->openOutputFile();
     }
 
-
-    // femStructures uses the fixed reference coordinates in NodePosOrig.
-    // Release the unused current and updated coordinate arrays.
-    std::vector<myPoint>().swap(mesh->NodePosNew);
-    std::vector<myPoint>().swap(mesh->NodePosCur);
 
     if(debug && (this_mpi_proc == 0) )
     {
@@ -466,10 +498,8 @@ int femStructures::prepareInputData()
 
         for(auto&  bc : config.boundaryConditions)
         {
-            cout << " Patch              = " << bc.label << endl;
-            cout << " BCType             = " << bc.BCType << endl;
+            cout << " Patch              = " << bc.patch_label << endl;
             cout << " dof_name           = " << bc.dof_name << endl;
-            cout << " dof                = " << bc.dof << endl;
             cout << " expression         = " << bc.expression << endl;
             cout << " timeFunction       = " << bc.timeFunction << endl;
             cout << endl;
@@ -483,11 +513,141 @@ int femStructures::prepareInputData()
     //
     ///////////////////////////////////////////////////////////////////
 
-    // TODO: make this generic based on the element type
-    ndof = 3;
+    int  idd = ElementTypeDataList[0]->getElemTypeNameNum();
+    //cout << "idd = " << idd << endl;
+
+    // ndof = ndim for continuum elements
+    ndof = ndim;
+
+    if( idd == ELEM_TRUSS_2D )
+    {
+      ndof = 2;
+    }
+    else if( idd == ELEM_TRUSS_3D )
+    {
+      ndof = 3;
+    }
+    else if( (idd == ELEM_BEAM_2D_2NODED) || (idd == ELEM_BEAM_2D_3NODED) )
+    {
+      ndim = 2;
+      ndof = 3;
+    }
+    else if( (idd == ELEM_BEAM_3D_2NODED) || (idd == ELEM_BEAM_3D_3NODED) )
+    {
+      ndim = 3;
+      ndof = 6;
+    }
+    else if( idd == ELEM_SHELL_FLAT_QUAD4 )
+    {
+      ndof = 6;
+    }
+
+    PetscPrintf(MPI_COMM_WORLD, " nElem_global       = %d \n", mesh->nElem_global);
+    PetscPrintf(MPI_COMM_WORLD, " nNode_global       = %d \n", mesh->nNode_global);
+    PetscPrintf(MPI_COMM_WORLD, " ndim               = %d \n", ndim);
+    PetscPrintf(MPI_COMM_WORLD, " ndof               = %d \n", ndof);
+
+
+
+    DofLayout.insert({"ux", 0});
+    DofLayout.insert({"vx", 0});
+    DofLayout.insert({"uy", 1});
+    DofLayout.insert({"vy", 1});
+
+    if(ndim == 3)
+    {
+      DofLayout.insert({"uz", 2});
+      DofLayout.insert({"vz", 2});
+    }
+
+    ///////////////////////////////////////////////////////////////////
+    //
+    ///////////////////////////////////////////////////////////////////
+
+    // Build domain tag-to-index mapping
+    std::unordered_map<int, int> domainMap;
+
+    cout << " mesh->Domains.size() = " << mesh->Domains.size() << endl;
+  
+    domainMap.reserve(mesh->Domains.size());
+  
+    for(int ii=0; ii<mesh->Domains.size(); ++ii)
+    {
+      cout << " ii = " << mesh->Domains[ii]->getTag() << endl;
+      domainMap.emplace(mesh->Domains[ii]->getTag(), ii);
+    }
+
+    int ii, jj, kk, ee, nn, ind, n1, n2, dof, tag, index, matId=0, elemId=0, npElem;
+
+    vector<int>  nodeNums, vecTemp;
+
+    elems.reserve(mesh->getNumElemGlobal());
+
+    for(ee=0;ee<mesh->getNumElemGlobal();ee++)
+    {
+      nodeNums = mesh->elemConn[ee];
+      //printVector(elemConn[ee]);
+
+      tag = mesh->domainElemTag[ee];
+
+      cout << "ee = " << ee << '\t' << tag << endl;
+
+      const auto it = domainMap.find(tag);
+  
+      if (it == domainMap.end())
+      {
+          throw std::runtime_error("Invalid domain tag: " + std::to_string(tag));
+      }
+      const auto& domain = *mesh->Domains[it->second];
+
+      matId  = domain.matId - 1; // Convert to 0-based index
+      elemId = domain.elemId - 1; // Convert to 0-based index
+
+      cout << "matId  = " << matId  << endl;
+      cout << "elemId = " << elemId << endl;
+
+      auto* elemTypeData = ElementTypeDataList.at(elemId);
+      // TODO: read material data from the config file and create a MaterialBase object for each material type.
+      // For now, we will just set matlData to nullptr. 
+      //auto* matlData     = MatlDataList.at(matId);
+
+      // Create the element
+      std::unique_ptr<ElementBase> elem( NewLagrangeElement(elemTypeData->getElemTypeNameNum()) );
+  
+      if (!elem)
+      {
+          throw std::runtime_error("Element creation failed");
+      }
+
+      elem->elenum       = ee;
+      elem->nodeNums     = nodeNums;
+
+      elem->elmType      = elemId;
+      elem->matType      = matId;
+      elem->secType      = 1;
+
+      elem->SolnData     = &(SolnData);
+      //elem->MatlData     = matlData;
+      elem->ElemTypeData = elemTypeData;
+      elem->mesh         = mesh;
+
+      cout << "elem->elmType = " << elem->elmType << endl;
+
+      elem->prepareElemData();
+
+      elems.push_back(std::move(elem));
+    }
+
+    PetscPrintf(MPI_COMM_WORLD, "\n elements are created and prepared \n");
+
 
     ntotdofs = mesh->getNumNodeGlobal()*ndof;
+    SolnData.initialise(ntotdofs, mesh->getNumNodeGlobal(), 0, 0);
 
+    ForceVecFluid.resize(ntotdofs);
+    ForceVecFluid.setZero();
+
+    /*
     disp.resize(ntotdofs);    disp.setZero();
 
     dispInit  = disp;
@@ -514,10 +674,11 @@ int femStructures::prepareInputData()
     accePrev2 = acce;
     acceCur   = acce;
     acceInit  = acce;
+    */
 
 
-    tisdata.setPhysicsType( std::string("solid") );
-    tisdata.scheme_type = config.solverparams.timeScheme;
+    SolnData.tisdata.setPhysicsType( std::string("solid") );
+    SolnData.tisdata.scheme_type = config.solverparams.timeScheme;
 
     if(config.solverparams.solver_type.empty())
     {
@@ -557,24 +718,22 @@ int femStructures::setSpecifiedDOFs()
     {
         if(debug)
         {
-          PetscPrintf(MPI_COMM_WORLD, " Patch              = %20s \n", bc.label.c_str());
-          PetscPrintf(MPI_COMM_WORLD, " BCType             = %20s \n", bc.BCType.c_str());
+          PetscPrintf(MPI_COMM_WORLD, " Patch              = %20s \n", bc.patch_label.c_str());
           PetscPrintf(MPI_COMM_WORLD, " dof_name           = %20s \n", bc.dof_name.c_str());
-          PetscPrintf(MPI_COMM_WORLD, " dof                = %5d  \n", bc.dof);
           PetscPrintf(MPI_COMM_WORLD, " expression         = %20s \n", bc.expression.c_str());
           PetscPrintf(MPI_COMM_WORLD, " timeFunction       = %5d  \n", bc.timeFunction);
           PetscPrintf(MPI_COMM_WORLD, "\n\n\n\n");
         }
 
-        const auto it = patchesByLabel.find(bc.label);
+        const auto it = patchesByLabel.find(bc.patch_label);
         if (it == patchesByLabel.end())
-            throw std::runtime_error("Boundary patch not found: " + bc.label);
+            throw std::runtime_error("Boundary patch not found: " + bc.patch_label);
 
         const auto& nodeNums = it->second->nodeNums;
 
-        if(bc.BCType == "specified")
+        if(bc.dof_name == "specified")
         {
-            dof = SimulationConfig::dofIndex(bc.dof_name, ndim);
+            dof = DofLayout.at(bc.dof_name);
             
             for(ii=0; ii<nodeNums.size(); ++ii)
             {
@@ -585,7 +744,7 @@ int femStructures::setSpecifiedDOFs()
                 dofs_specified_bool[ind] = true;
             }
         }
-        else if( (bc.BCType == "wall") || (bc.BCType == "fixed") )
+        else if( (bc.dof_name == "wall") || (bc.dof_name == "fixed") )
         {
             for(ii=0; ii<nodeNums.size(); ++ii)
             {
@@ -619,17 +778,15 @@ int femStructures::setBoundaryConditions()
     int  i, nn, dof, index=-1;
     double xc, yc, zc, value, timeFactor;
 
-    dispApplied.setZero();
+    SolnData.dispApplied.setZero();
 
     // set boundary conditions
     for(auto&  bc : config.boundaryConditions)
     {
         if(debug)
         {
-          PetscPrintf(MPI_COMM_WORLD, " Patch              = %20s \n", bc.label.c_str());
-          PetscPrintf(MPI_COMM_WORLD, " BCType             = %20s \n", bc.BCType.c_str());
+          PetscPrintf(MPI_COMM_WORLD, " Patch              = %20s \n", bc.patch_label.c_str());
           PetscPrintf(MPI_COMM_WORLD, " dof_main           = %20s \n", bc.dof_name.c_str());
-          PetscPrintf(MPI_COMM_WORLD, " dof                = %5d  \n", bc.dof);
           PetscPrintf(MPI_COMM_WORLD, " expression         = %20s \n", bc.expression.c_str());
           PetscPrintf(MPI_COMM_WORLD, " timeFunction       = %5d  \n", bc.timeFunction);
           PetscPrintf(MPI_COMM_WORLD, "\n\n\n\n");
@@ -637,26 +794,26 @@ int femStructures::setBoundaryConditions()
         // nodeNums contains new node numbers which are used for the solution
         // NodePosOrig contains coordinates of nodes with numbers before domain decompositions
 
-        const auto it = patchesByLabel.find(bc.label);
+        const auto it = patchesByLabel.find(bc.patch_label);
         if (it == patchesByLabel.end())
-            throw std::runtime_error("Boundary patch not found: " + bc.label);
+            throw std::runtime_error("Boundary patch not found: " + bc.patch_label);
 
         const auto& nodeNums = it->second->nodeNums;
 
-        if(bc.BCType == "specified")
+        if(bc.dof_name == "specified")
         {
             if(bc.timeFunction == -1)
               timeFactor = 1.0;
             else
               timeFactor = config.timeFunctions[bc.timeFunction]->getValue();
 
-            PetscPrintf(MPI_COMM_WORLD, " bc.label = %10s ...  bc.timeFunction = %d ... time Factor = %12.6f \n", bc.label.c_str(), bc.timeFunction,  timeFactor);
+            PetscPrintf(MPI_COMM_WORLD, " bc.label = %10s ...  bc.timeFunction = %d ... time Factor = %12.6f \n", bc.patch_label.c_str(), bc.timeFunction,  timeFactor);
 
             myMathFunction  mathfun;
             mathfun.initialise(bc.expression);
 
-            dof = SimulationConfig::dofIndex(bc.dof_name, ndim);
-            
+            dof = DofLayout.at(bc.dof_name);
+
             for(i=0; i<nodeNums.size(); ++i)
             {
                 nn = nodeNums[i];
@@ -669,16 +826,16 @@ int femStructures::setBoundaryConditions()
 
                 //cout << xc << '\t' << yc << '\t' << zc << '\t' << timeFactor << '\t' << value << endl;
 
-                dispApplied[nodeNums[i]*ndof+dof] = value;
+                SolnData.dispApplied[nodeNums[i]*ndof+dof] = value;
             }
         }
-        else if( (bc.BCType == "wall") || (bc.BCType == "fixed") )
+        else if( (bc.dof_name == "wall") || (bc.dof_name == "fixed") )
         {
             for(i=0; i<nodeNums.size(); ++i)
             {
               for(dof=0; dof<mesh->getDimension(); ++dof)
               {
-                dispApplied[nodeNums[i]*ndof+dof] = 0.0;
+                SolnData.dispApplied[nodeNums[i]*ndof+dof] = 0.0;
               }
             }
         }
@@ -689,9 +846,9 @@ int femStructures::setBoundaryConditions()
     }
 
     for(int ii=0; ii<dofs_specified.size(); ii++)
-      dispApplied[dofs_specified[ii]] -= disp[dofs_specified[ii]];
+      SolnData.dispApplied[dofs_specified[ii]] -= SolnData.disp[dofs_specified[ii]];
 
-    //printVector(dispApplied);
+    //printVector(SolnData.dispApplied);
 
     return 0;
 }
@@ -703,33 +860,21 @@ int femStructures::setInitialConditions()
 {
     if(debug)  PetscPrintf(MPI_COMM_WORLD, "femStructures::setInitialConditions() ... \n");
 
-    dispPrev.setZero();
-    veloPrev.setZero();
-    accePrev.setZero();
+    SolnData.dispPrev.setZero();
+    SolnData.veloPrev.setZero();
+    SolnData.accePrev.setZero();
 
     if(config.initialConitions.size() == 0)
       return 0;
-
-
-    std::unordered_map<std::string, int> DoF_Layout = {
-        {"ux", 0}, {"uy", 1},
-        {"vx", 0}, {"vy", 1}
-    };
-
-    if(ndim == 3)
-    {
-        DoF_Layout["uz"] = 2;
-        DoF_Layout["vz"] = 2;
-    }
 
     double  xx=0.0, yy=0.0, zz=0.0;
 
 
     for(auto& ic : config.initialConitions)
     {
-        auto it = DoF_Layout.find(ic.dof_name);
+        auto it = DofLayout.find(ic.dof_name);
     
-        if (it == DoF_Layout.end())
+        if (it == DofLayout.end())
         {
             throw std::runtime_error("Unsupported initial condition DOF: " + ic.dof_name);
         }
@@ -762,9 +907,9 @@ int femStructures::setInitialConditions()
             //cout << ii << '\t' << index << '\t' << value << endl;
 
             if (isDisp)
-                dispPrev[index] = value;
+                SolnData.dispPrev[index] = value;
             else
-                veloPrev[index] = value;
+                SolnData.veloPrev[index] = value;
         }
     }
 
@@ -773,14 +918,14 @@ int femStructures::setInitialConditions()
 
     for(const int dof : dofs_specified)
     {
-        dispPrev[dof] = dispApplied[dof];
+        SolnData.dispPrev[dof] = SolnData.dispApplied[dof];
     }
 
-    printVector(veloPrev);
+    printVector(SolnData.veloPrev);
 
-    disp = dispPrev;
-    velo = veloPrev;
-    acce = accePrev;
+    SolnData.disp = SolnData.dispPrev;
+    SolnData.velo = SolnData.veloPrev;
+    SolnData.acce = SolnData.accePrev;
 
     if(debug)  PetscPrintf(MPI_COMM_WORLD, "femStructures::setInitialConditions() ... \n");
 
@@ -796,7 +941,7 @@ int femStructures::timeUpdate()
 
   // set parameters for the time integration scheme.
   // need to be done every time step to account for adaptive time stepping
-  tisdata.setTimeParameters(myTime.dt);
+  SolnData.setTimeParameters();
 
   // update time functions
   for(auto& tmf : config.timeFunctions)
@@ -809,16 +954,9 @@ int femStructures::timeUpdate()
 
 int femStructures::updateIterStep()
 {
-    auto&  td = tisdata.coeffs;
+    //ForceCur    = tisdata.alpha_f*disp    + (1.0-tisdata.alpha_f)*dispPrev;
 
-    velo      = td[10]*disp + td[11]*dispPrev + td[12]*veloPrev + td[13]*accePrev + td[14]*dispDotPrev;
-    acce      = td[15]*disp + td[16]*dispPrev + td[17]*veloPrev + td[18]*accePrev + td[19]*dispDotPrev;
-    //dispDot   = td[20]*disp + td[21]*dispPrev + td[22]*veloPrev + td[23]*accePrev + td[24]*dispDotPrev;
-
-    dispCur    = tisdata.alpha_f*disp    + (1.0-tisdata.alpha_f)*dispPrev;
-    veloCur    = tisdata.alpha_f*velo    + (1.0-tisdata.alpha_f)*veloPrev;
-    acceCur    = tisdata.alpha_m*acce    + (1.0-tisdata.alpha_m)*accePrev;
-    dispDotCur = tisdata.alpha_m*dispDot + (1.0-tisdata.alpha_m)*dispDotPrev;
+    SolnData.updateIterStep();
   
     return 0;
 }
@@ -828,11 +966,7 @@ int femStructures::updateIterStep()
 
 int  femStructures::reset()
 {
-  disp      = dispPrev;
-  dispPrev  = dispPrev2;
-  dispDot   = dispDotPrev;
-  velo      = veloPrev;
-  acce      = accePrev;
+  SolnData.reset();
 
   return 0;
 }
@@ -841,14 +975,7 @@ int  femStructures::reset()
 
 int  femStructures::saveSolution()
 {
-  dispPrev3  = dispPrev2;
-  dispPrev2  = dispPrev;
-  dispPrev   = disp;
-
-  dispDotPrev  = dispDot;
-
-  veloPrev   = velo;
-  accePrev   = acce;
+  SolnData.saveSolution();
 
   return 0;
 }
@@ -868,7 +995,7 @@ int femStructures::getVelocity(VectorXd& velocity)
 
         for(jj=0; jj<ndim; jj++)
         {
-          velocity[ind1+jj]  = disp[ind2+jj];
+          velocity[ind1+jj]  = SolnData.velo[ind2+jj];
         }
     }
     
@@ -1005,13 +1132,13 @@ int  femStructures::postProcess()
 
         kk = globalNode*ndof;
 
-        vec[0] = disp[kk];
-        vec[1] = disp[kk+1];
+        vec[0] = SolnData.disp[kk];
+        vec[1] = SolnData.disp[kk+1];
 
         vecVTK->InsertTuple(ii, vec);
 
-        vec[0] = velo[kk];
-        vec[1] = velo[kk+1];
+        vec[0] = SolnData.velo[kk];
+        vec[1] = SolnData.velo[kk+1];
 
         vecVTK2->InsertTuple(ii, vec);
         //scaVTK->SetTuple1(ii, val);
@@ -1068,15 +1195,15 @@ int  femStructures::postProcess()
 
         kk = globalNode*ndof;
 
-        vec[0] = disp[kk];
-        vec[1] = disp[kk+1];
-        vec[2] = disp[kk+2];
+        vec[0] = SolnData.disp[kk];
+        vec[1] = SolnData.disp[kk+1];
+        vec[2] = SolnData.disp[kk+2];
 
         vecVTK->InsertTuple(ii, vec);
 
-        vec[0] = velo[kk];
-        vec[1] = velo[kk+1];
-        vec[2] = velo[kk+2];
+        vec[0] = SolnData.velo[kk];
+        vec[1] = SolnData.velo[kk+1];
+        vec[2] = SolnData.velo[kk+2];
 
         vecVTK2->InsertTuple(ii, vec);
       }
